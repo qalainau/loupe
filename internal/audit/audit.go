@@ -1335,6 +1335,12 @@ func resolveRouteURL(baseURL, route string) string {
 	if !strings.HasPrefix(route, "/") {
 		route = "/" + route
 	}
+	if u, err := url.Parse(baseURL); err == nil && u.Scheme != "" && u.Host != "" {
+		prefix := strings.TrimRight(u.Path, "/")
+		if prefix != "" && (route == prefix || strings.HasPrefix(route, prefix+"/")) {
+			return u.Scheme + "://" + u.Host + route
+		}
+	}
 	return strings.TrimRight(baseURL, "/") + route
 }
 
