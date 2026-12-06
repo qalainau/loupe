@@ -184,6 +184,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if opts.OutDir == "" {
 		opts.OutDir = filepath.Join(".loupe", "latest")
 	}
+	if absOut, err := filepath.Abs(opts.OutDir); err == nil {
+		opts.OutDir = absOut
+	}
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -1355,10 +1358,10 @@ func resolveRouteURL(baseURL, route string) string {
 }
 
 func sanitizeName(route string) string {
-	s := strings.Trim(route, "/")
+	s := strings.Trim(route, "/#")
 	if s == "" {
 		return "root"
 	}
-	repl := strings.NewReplacer("/", "-", "?", "-", "=", "-", "&", "-", ":", "-", ".", "-")
-	return repl.Replace(s)
+	repl := strings.NewReplacer("/", "-", "#", "-", "?", "-", "=", "-", "&", "-", ":", "-", ".", "-")
+	return strings.Trim(repl.Replace(s), "-")
 }
