@@ -1,0 +1,87 @@
+# Loupe（ルーペ）
+
+[English README](README.md) | [画像・動画付き完全ガイド (docs/guide.html)](docs/guide.html)
+
+Web アプリや管理画面（Laravel Go / Asaka / Filament / Inertia / React など、あらゆる HTTP アプリ）向けの、**AI ファースト超高速ブラウザ視覚・操作テスト CLI & MCP サーバー**です。
+
+**Go 単一バイナリ**で動作し、Node.js や Playwright のインストールは不要です。ローカルの Chrome / Chromium を CDP（Chrome DevTools Protocol）で直接制御し、複数ルート・Light / Dark / Mobile / RTL を並列撮影、DOM 異常を自動検知し、1 枚の **Contact Sheet PNG** にまとめて出力します。
+
+## 主なコマンド
+
+```bash
+# 画面をまとめて撮影・監査（管理画面のルートや詳細ページを自動発見）
+loupe check --url http://localhost:8000/admin
+
+# ローカルサーバーの自動起動・ログイン・撮影を一括実行
+loupe check --url http://localhost:8000/admin \
+  --cmd "go run ." \
+  --email admin@example.com --password secret \
+  --out .loupe/after
+
+# 変更前後のスクリーンショットを比較し、差分を赤枠ハイライト
+loupe diff --base .loupe/before --cur .loupe/after
+
+# プロジェクト用の loupe.yaml とサンプルテストを生成
+loupe init
+
+# AI エージェント（Claude Code / Codex / Antigravity）向け stdio MCP サーバーを起動
+loupe mcp
+
+# 前回からスキーマハッシュが変わったルートだけを差分実行
+loupe check --url http://localhost:8000/admin --affected
+
+# 本番 URL 向けの安全な読み取り専用チェック（POST/PUT/DELETE 等の破壊操作をブロック）
+loupe check --url https://example.com --read-only
+
+# 常駐している Chrome デーモンを停止
+loupe stop
+```
+
+## Go テスト連携（`loupetest`）
+
+```go
+// 1 行で全画面の見た目チェック
+loupetest.Check(t, srv.URL+"/admin", loupetest.Options{
+    Dark:           true,
+    Mobile:         true,
+    SkipIfNoChrome: true,
+})
+
+// 1 つの Chrome プロセスを共有して CRUD / D&D 操作フローを並列実行
+suite := loupetest.NewSuite(t, srv.URL)
+suite.Flow("orders-crud", "/admin/orders").
+    Click("New Order").
+    Fill("Order Number", "ORD-2026").
+    Select("Status", "Processing").
+    Click("Create Order").
+    AssertText("ORD-2026")
+suite.Run()
+```
+
+## フレームワーク連携マニフェスト（`/_loupe/manifest.json`）
+
+フレームワーク側（Asaka の `panel.WithLoupe(...)` 等）が `GET {prefix}/_loupe/manifest.json` を返すと、Loupe は自動でマニフェストモードに切り替わり、以下を追加検証します。
+
+- 各ルートの想定 Inertia コンポーネント名
+- リソースの想定カラム・フォーム項目
+- 複数ロール（権限）別の `BrowserContext` 隔離テスト
+- HTTP `Server-Timing` とスキーマハッシュによる差分実行（`--affected`）
+
+## 自動検知する項目
+
+- 未捕捉の JavaScript 例外・コンソールエラー
+- HTTP 4xx / 5xx ネットワークエラー
+- 横スクロールはみ出し（`scrollWidth > clientWidth`）
+- 画像の読み込み失敗（`naturalWidth === 0`）
+- ダークモードでの白抜け・コントラスト異常
+- 画面外に切れたボタン・操作要素
+- ローディング表示の残留・未翻訳キー（`asaka.*`, `filament.*`, `validation.*`, `auth.*` 等）
+- Light / Dark / Mobile / RTL の並列チェック
+
+## 画像・動画付き完全ガイド
+
+実測ベンチマーク・実キャプチャ画像・1080p 解説動画つきの完全ガイドは [docs/guide.html](docs/guide.html) をブラウザで開いてご覧ください。
+
+```bash
+open docs/guide.html
+```

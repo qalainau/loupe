@@ -1,5 +1,7 @@
 # Loupe
 
+[日本語 README](README.ja.md) | [Illustrated Guide & Video (JP)](docs/guide.html)
+
 AI-first visual testing CLI and MCP server for web apps and admin panels (Laravel Go, Laravel Rust, Filament, Asaka, Inertia, and any HTTP app).
 
 Single Go binary — no Node.js or Playwright install required. Loupe drives your local Chrome/Chromium directly over CDP to capture multiple routes and viewports in parallel, run deterministic DOM/layout audits, and synthesize a single **Contact Sheet PNG** so coding agents can visually inspect an entire app in one image read.
