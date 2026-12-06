@@ -797,6 +797,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		httpFailures   []string
 		serverTiming   string
 		inflight       = make(map[string]struct{})
+		netIntercept   = &networkInterceptor{}
 		loadFired      = make(chan struct{}, 1)
 	)
 	inflightCount := func() int {
@@ -818,6 +819,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 					case loadFired <- struct{}{}:
 					default:
 					}
+				case "Fetch.requestPaused":
+					netIntercept.handlePaused(ctx, cl, ev.Params)
 				case "Network.requestWillBeSent":
 					var p struct {
 						RequestID string `json:"requestId"`
@@ -979,7 +982,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 			p := filepath.Join(opts.OutDir, spec.Name+"-"+snapName+".png")
 			return p, os.WriteFile(p, b, 0o644)
 		}
-		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec.Steps, inflightCount, snapFn)
+		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec.Steps, inflightCount, netIntercept, snapFn)
+		_ = netIntercept.clear(ctx, cl)
 	}
 
 	evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{

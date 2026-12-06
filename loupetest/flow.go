@@ -158,6 +158,122 @@ func (f *FlowBuilder) AssertValid(label string) *FlowBuilder {
 	return f
 }
 
+// SlowNetwork delays matching requests by delayMs using CDP Fetch.requestPaused.
+func (f *FlowBuilder) SlowNetwork(urlPattern string, delayMs int) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "slow_network", Value: urlPattern, DurationMs: delayMs})
+	return f
+}
+
+// BlockNetwork fails matching requests using CDP Fetch.failRequest to test offline/error handling.
+func (f *FlowBuilder) BlockNetwork(urlPattern string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "block_network", Value: urlPattern})
+	return f
+}
+
+// ClearNetwork disables CDP Fetch interception and restores normal network behavior.
+func (f *FlowBuilder) ClearNetwork() *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "clear_network"})
+	return f
+}
+
+// Route converts the flow into a manifest.Route for execution inside a shared-Chrome Suite.
+func (f *FlowBuilder) Route() manifest.Route {
+	return manifest.Route{
+		Name:  f.name,
+		Path:  f.startPath,
+		Steps: f.steps,
+	}
+}
+
+// Suite executes multiple FlowBuilders in parallel inside a SINGLE shared Chrome process
+// and produces one combined Contact Sheet PNG.
+type Suite struct {
+	t              testing.TB
+	baseURL        string
+	outDir         string
+	concurrency    int
+	headers        map[string]string
+	flows          []*FlowBuilder
+	skipIfNoChrome bool
+}
+
+// NewSuite creates a parallel test suite sharing one headless Chrome instance.
+func NewSuite(t testing.TB, baseURL string) *Suite {
+	t.Helper()
+	return &Suite{
+		t:              t,
+		baseURL:        baseURL,
+		concurrency:    8,
+		skipIfNoChrome: true,
+	}
+}
+
+func (s *Suite) Concurrency(n int) *Suite {
+	s.concurrency = n
+	return s
+}
+
+func (s *Suite) OutDir(dir string) *Suite {
+	s.outDir = dir
+	return s
+}
+
+func (s *Suite) WithHeader(k, v string) *Suite {
+	if s.headers == nil {
+		s.headers = make(map[string]string)
+	}
+	s.headers[k] = v
+	return s
+}
+
+// Flow creates and registers a new FlowBuilder attached to this Suite.
+func (s *Suite) Flow(name, pathOrURL string) *FlowBuilder {
+	fb := &FlowBuilder{
+		t:              s.t,
+		name:           name,
+		baseURL:        s.baseURL,
+		startPath:      pathOrURL,
+		skipIfNoChrome: s.skipIfNoChrome,
+	}
+	s.flows = append(s.flows, fb)
+	return fb
+}
+
+// Run launches Chrome once, executes all registered flows in parallel tabs, and fails t on any error.
+func (s *Suite) Run() *audit.Report {
+	s.t.Helper()
+	if s.skipIfNoChrome {
+		if _, err := cdp.FindChrome(); err != nil {
+			s.t.Skipf("loupetest.Suite skipped: %v", err)
+		}
+	}
+	outDir := s.outDir
+	if outDir == "" {
+		outDir = s.t.TempDir()
+	}
+	routes := make([]manifest.Route, 0, len(s.flows))
+	for _, f := range s.flows {
+		routes = append(routes, f.Route())
+	}
+	rep, err := audit.Run(context.Background(), audit.Options{
+		BaseURL:     s.baseURL,
+		OutDir:      outDir,
+		Concurrency: s.concurrency,
+		Headers:     s.headers,
+		RouteSpecs:  routes,
+	})
+	if err != nil {
+		s.t.Fatalf("loupetest.Suite: %v", err)
+	}
+	for _, shot := range rep.Shots {
+		if shot.Status == "FAIL" {
+			s.t.Errorf("loupe suite flow %q FAILED: %s\n  contact sheet: %s\n  screenshot: %s",
+				shot.Spec.Name, strings.Join(shot.Issues, "; "), rep.ContactSheet, shot.ImagePath)
+		}
+	}
+	return rep
+}
+
 // Submit clicks the form's submit button and waits for navigation/network idle.
 func (f *FlowBuilder) Submit() *FlowBuilder {
 	f.steps = append(f.steps, manifest.Step{Action: "submit"})

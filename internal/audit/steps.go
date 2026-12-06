@@ -144,6 +144,7 @@ func runSteps(
 	baseURL string,
 	steps []manifest.Step,
 	inflightCount func() int,
+	netIntercept *networkInterceptor,
 	snapFn func(name string) (string, error),
 ) ([]StepResult, []string) {
 	var results []StepResult
@@ -441,6 +442,25 @@ func runSteps(
 				const cw = document.documentElement.clientWidth;
 				return sw <= cw + 2 ? '' : ('horizontal overflow: ' + sw + 'px > ' + cw + 'px');
 			})()`)
+
+		case "slow_network":
+			delay := st.DurationMs
+			if delay <= 0 {
+				delay = 500
+			}
+			if netIntercept != nil {
+				err = netIntercept.addRule(ctx, cl, netRule{pattern: st.Value, delayMs: delay})
+			}
+
+		case "block_network":
+			if netIntercept != nil {
+				err = netIntercept.addRule(ctx, cl, netRule{pattern: st.Value, block: true})
+			}
+
+		case "clear_network":
+			if netIntercept != nil {
+				err = netIntercept.clear(ctx, cl)
+			}
 
 		case "snap":
 			snapName := st.Name

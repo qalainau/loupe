@@ -36,7 +36,7 @@ type Route struct {
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
-	Action     string `yaml:"action" json:"action"`                             // goto, click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, snap
+	Action     string `yaml:"action" json:"action"`                             // goto, click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, slow_network, block_network, clear_network, snap
 	Selector   string `yaml:"selector,omitempty" json:"selector,omitempty"`     // CSS selector (source for drag)
 	ToSelector string `yaml:"to_selector,omitempty" json:"to_selector,omitempty"` // Target CSS selector for drag
 	Label      string `yaml:"label,omitempty" json:"label,omitempty"`           // Form field label / aria-label / placeholder / name
