@@ -44,7 +44,9 @@ type Options struct {
 	Password    string            `json:"password,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Cookies     []CookieSpec      `json:"cookies,omitempty"`
-	ChromeBin   string            `json:"chrome_bin,omitempty"`
+	ChromeBin    string            `json:"chrome_bin,omitempty"`
+	ReuseBrowser bool              `json:"reuse_browser,omitempty"`
+	Affected     bool              `json:"affected,omitempty"`
 }
 
 // CookieSpec defines an HTTP cookie injected into Chrome before navigation.
@@ -171,7 +173,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 	defer proc.Stop()
 
-	browser, err := cdp.Launch(ctx, opts.ChromeBin)
+	browser, err := cdp.ConnectOrLaunch(ctx, opts.ChromeBin, opts.ReuseBrowser)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +230,18 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if m != nil {
 			mode = "manifest"
 			framework = m.Framework
+			var saveHashes func()
+			if opts.Affected {
+				var affectedRoutes []manifest.Route
+				affectedRoutes, saveHashes = filterAffectedRoutes(m, filepath.Join(filepath.Dir(opts.OutDir), "manifest-hashes.json"))
+				mCopy := *m
+				mCopy.Routes = affectedRoutes
+				m = &mCopy
+			}
 			specs = buildSpecsFromManifest(baseURL, m, opts)
+			if saveHashes != nil {
+				defer saveHashes()
+			}
 		} else {
 			// Generic auto-discovery fallback
 			dashSpec := ShotSpec{Name: "home", URL: baseURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
@@ -298,25 +311,19 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 
 	if len(specs) > 0 {
 		results := make([]ShotResult, len(specs))
+		groups := groupSpecs(specs)
 		sem := make(chan struct{}, opts.Concurrency)
 		var wg sync.WaitGroup
-		for i, sp := range specs {
+		for _, grp := range groups {
 			wg.Add(1)
-			go func(idx int, spec ShotSpec) {
+			go func(g shotGroup) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				res, err := captureShot(ctx, browser, spec, opts)
-				if err != nil {
-					results[idx] = ShotResult{
-						Spec:   spec,
-						Status: "FAIL",
-						Issues: []string{"capture error: " + err.Error()},
-					}
-					return
+				for _, r := range captureGroup(ctx, browser, g, opts) {
+					results[r.idx] = r.res
 				}
-				results[idx] = res
-			}(i, sp)
+			}(grp)
 		}
 		wg.Wait()
 		shots = append(shots, results...)

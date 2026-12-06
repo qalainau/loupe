@@ -1,0 +1,563 @@
+package audit
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image/png"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/qalainau/loupe/internal/cdp"
+	"github.com/qalainau/loupe/internal/manifest"
+)
+
+type indexedSpec struct {
+	idx  int
+	spec ShotSpec
+}
+
+type shotGroup struct {
+	url          string
+	persona      string
+	extraHeaders map[string]string
+	extraCookies []CookieSpec
+	items        []indexedSpec
+}
+
+// groupSpecs batches variants (Light/Dark/Mobile/RTL) of the same URL+Persona into one tab
+// so the page is loaded once and switched in-place (~3-4x faster).
+// Specs with Steps run in their own isolated group to avoid cross-step state leakage.
+func groupSpecs(specs []ShotSpec) []shotGroup {
+	var groups []shotGroup
+	keyToIdx := make(map[string]int)
+
+	for i, sp := range specs {
+		if len(sp.Steps) > 0 {
+			groups = append(groups, shotGroup{
+				url:          sp.URL,
+				persona:      sp.Persona,
+				extraHeaders: sp.ExtraHeaders,
+				extraCookies: sp.ExtraCookies,
+				items:        []indexedSpec{{idx: i, spec: sp}},
+			})
+			continue
+		}
+		key := sp.Persona + "\x00" + sp.URL
+		if gi, ok := keyToIdx[key]; ok {
+			groups[gi].items = append(groups[gi].items, indexedSpec{idx: i, spec: sp})
+		} else {
+			keyToIdx[key] = len(groups)
+			groups = append(groups, shotGroup{
+				url:          sp.URL,
+				persona:      sp.Persona,
+				extraHeaders: sp.ExtraHeaders,
+				extraCookies: sp.ExtraCookies,
+				items:        []indexedSpec{{idx: i, spec: sp}},
+			})
+		}
+	}
+	return groups
+}
+
+// captureGroup loads a URL once in a tab, then switches viewport/dark/RTL in-place for each variant.
+func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts Options) []indexedResult {
+	if len(grp.items) == 1 && len(grp.items[0].spec.Steps) > 0 {
+		res, err := captureShot(ctx, browser, grp.items[0].spec, opts)
+		if err != nil {
+			res = ShotResult{
+				Spec:   grp.items[0].spec,
+				Status: "FAIL",
+				Issues: []string{"capture error: " + err.Error()},
+			}
+		}
+		return []indexedResult{{idx: grp.items[0].idx, res: res}}
+	}
+
+	out := make([]indexedResult, len(grp.items))
+	failAll := func(err error) []indexedResult {
+		for i, it := range grp.items {
+			out[i] = indexedResult{
+				idx: it.idx,
+				res: ShotResult{
+					Spec:   it.spec,
+					Status: "FAIL",
+					Issues: []string{"capture error: " + err.Error()},
+				},
+			}
+		}
+		return out
+	}
+
+	tab, err := browser.NewTab()
+	if err != nil {
+		return failAll(err)
+	}
+	defer browser.CloseTab(tab.ID)
+
+	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	if err != nil {
+		return failAll(err)
+	}
+	defer cl.Close()
+
+	_, _ = cl.Call(ctx, "Page.enable", nil)
+	_, _ = cl.Call(ctx, "Runtime.enable", nil)
+	_, _ = cl.Call(ctx, "Network.enable", nil)
+
+	mergedHeaders := make(map[string]string, len(opts.Headers)+len(grp.extraHeaders))
+	for k, v := range opts.Headers {
+		mergedHeaders[k] = v
+	}
+	for k, v := range grp.extraHeaders {
+		mergedHeaders[k] = v
+	}
+	mergedCookies := append(append([]CookieSpec(nil), opts.Cookies...), grp.extraCookies...)
+	applyHeadersAndCookies(ctx, cl, grp.url, mergedHeaders, mergedCookies)
+
+	first := grp.items[0].spec
+	if _, err := cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+		"width":             first.Width,
+		"height":            first.Height,
+		"deviceScaleFactor": 1,
+		"mobile":            first.Mobile,
+	}); err != nil {
+		return failAll(err)
+	}
+
+	var (
+		evMu           sync.Mutex
+		consoleErrors  []string
+		pageExceptions []string
+		httpFailures   []string
+		serverTiming   string
+		inflight       = make(map[string]struct{})
+		loadFired      = make(chan struct{}, 1)
+	)
+	inflightCount := func() int {
+		evMu.Lock()
+		n := len(inflight)
+		evMu.Unlock()
+		return n
+	}
+	stopEv := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stopEv:
+				return
+			case ev := <-cl.Events:
+				switch ev.Method {
+				case "Page.loadEventFired":
+					select {
+					case loadFired <- struct{}{}:
+					default:
+					}
+				case "Network.requestWillBeSent":
+					var p struct {
+						RequestID string `json:"requestId"`
+						Type      string `json:"type"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						if p.Type != "EventSource" && p.Type != "WebSocket" {
+							evMu.Lock()
+							inflight[p.RequestID] = struct{}{}
+							evMu.Unlock()
+						}
+					}
+				case "Network.loadingFinished", "Network.loadingFailed":
+					var p struct {
+						RequestID string `json:"requestId"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						evMu.Lock()
+						delete(inflight, p.RequestID)
+						evMu.Unlock()
+					}
+				case "Runtime.consoleAPICalled":
+					var p struct {
+						Type string `json:"type"`
+						Args []struct {
+							Value       any    `json:"value"`
+							Description string `json:"description"`
+						} `json:"args"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.Type == "error" {
+						var parts []string
+						for _, a := range p.Args {
+							if a.Description != "" {
+								parts = append(parts, a.Description)
+							} else if a.Value != nil {
+								parts = append(parts, fmt.Sprintf("%v", a.Value))
+							}
+						}
+						evMu.Lock()
+						consoleErrors = append(consoleErrors, strings.Join(parts, " "))
+						evMu.Unlock()
+					}
+				case "Runtime.exceptionThrown":
+					var p struct {
+						ExceptionDetails struct {
+							Text      string `json:"text"`
+							Exception struct {
+								Description string `json:"description"`
+							} `json:"exception"`
+						} `json:"exceptionDetails"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil {
+						msg := p.ExceptionDetails.Exception.Description
+						if msg == "" {
+							msg = p.ExceptionDetails.Text
+						}
+						evMu.Lock()
+						pageExceptions = append(pageExceptions, msg)
+						evMu.Unlock()
+					}
+				case "Network.responseReceived":
+					var p struct {
+						RequestID string `json:"requestId"`
+						Type      string `json:"type"`
+						Response  struct {
+							URL     string            `json:"url"`
+							Status  int               `json:"status"`
+							Headers map[string]string `json:"headers"`
+						} `json:"response"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil {
+						if p.Response.Status >= 400 && !(p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")) {
+							evMu.Lock()
+							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
+							evMu.Unlock()
+						}
+						for hk, hv := range p.Response.Headers {
+							if strings.EqualFold(hk, "content-type") && strings.Contains(strings.ToLower(hv), "text/event-stream") {
+								evMu.Lock()
+								delete(inflight, p.RequestID)
+								evMu.Unlock()
+							}
+							if p.Type == "Document" && strings.EqualFold(hk, "server-timing") && hv != "" {
+								evMu.Lock()
+								serverTiming = hv
+								evMu.Unlock()
+							}
+						}
+					}
+				}
+			}
+		}
+	}()
+	defer close(stopEv)
+
+	loadStarted := time.Now()
+	if _, err := cl.Call(ctx, "Page.navigate", map[string]any{"url": grp.url}); err != nil {
+		return failAll(err)
+	}
+	select {
+	case <-loadFired:
+	case <-time.After(12 * time.Second):
+	case <-ctx.Done():
+		return failAll(ctx.Err())
+	}
+
+	waitNetworkIdle(ctx, inflightCount, 100, 4000)
+	waitStable(ctx, cl, 40, 2500)
+	if inflightCount() > 0 {
+		waitNetworkIdle(ctx, inflightCount, 80, 3000)
+		waitStable(ctx, cl, 35, 1000)
+	}
+
+	for i, it := range grp.items {
+		varStarted := time.Now()
+		if i == 0 {
+			varStarted = loadStarted
+		}
+		sp := it.spec
+
+		if i > 0 {
+			_, _ = cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+				"width":             sp.Width,
+				"height":            sp.Height,
+				"deviceScaleFactor": 1,
+				"mobile":            sp.Mobile,
+			})
+		}
+
+		scheme := "light"
+		if sp.Dark {
+			scheme = "dark"
+		}
+		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
+			"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+		})
+
+		dir := "ltr"
+		if sp.RTL {
+			dir = "rtl"
+		}
+		toggleJS := fmt.Sprintf(`(() => {
+			document.documentElement.classList.toggle('dark', %t);
+			document.documentElement.setAttribute('dir', %q);
+			window.scrollTo(0, 0);
+		})()`, sp.Dark, dir)
+		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": toggleJS})
+
+		// Wait 2 animation frames for CSS theme/viewport repaint
+		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
+			"expression":   `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`,
+			"awaitPromise": true,
+		})
+		if sp.WaitMs > 0 {
+			time.Sleep(time.Duration(sp.WaitMs) * time.Millisecond)
+		}
+
+		evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
+			"expression":    auditJS,
+			"returnByValue": true,
+		})
+		if err != nil {
+			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"audit error: " + err.Error()}}}
+			continue
+		}
+		var evalWrap struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(evalRes, &evalWrap)
+		var auditData DOMAudit
+		_ = json.Unmarshal([]byte(evalWrap.Result.Value), &auditData)
+
+		unlock := browser.LockCapture()
+		capCtx, capCancel := context.WithTimeout(ctx, 8*time.Second)
+		_, _ = cl.Call(capCtx, "Page.bringToFront", nil)
+		shotRaw, err := cl.Call(capCtx, "Page.captureScreenshot", map[string]any{"format": "png"})
+		capCancel()
+		unlock()
+		if err != nil {
+			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"screenshot error: " + err.Error()}}}
+			continue
+		}
+		var shotWrap struct {
+			Data string `json:"data"`
+		}
+		_ = json.Unmarshal(shotRaw, &shotWrap)
+		pngBytes, err := base64.StdEncoding.DecodeString(shotWrap.Data)
+		if err != nil {
+			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"decode png: " + err.Error()}}}
+			continue
+		}
+		imgPath := filepath.Join(opts.OutDir, sp.Name+".png")
+		_ = os.WriteFile(imgPath, pngBytes, 0o644)
+		decoded, _ := png.Decode(bytes.NewReader(pngBytes))
+
+		evMu.Lock()
+		cErrs := append([]string(nil), consoleErrors...)
+		pExcs := append([]string(nil), pageExceptions...)
+		hFails := append([]string(nil), httpFailures...)
+		st := serverTiming
+		evMu.Unlock()
+
+		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
+		out[i] = indexedResult{
+			idx: it.idx,
+			res: ShotResult{
+				Spec:           sp,
+				Status:         status,
+				Issues:         issues,
+				ConsoleErrors:  cErrs,
+				PageExceptions: pExcs,
+				HTTPFailures:   hFails,
+				ServerTiming:   st,
+				Audit:          auditData,
+				DurationMs:     time.Since(varStarted).Milliseconds(),
+				ImagePath:      imgPath,
+				img:            decoded,
+			},
+		}
+	}
+	return out
+}
+
+type indexedResult struct {
+	idx int
+	res ShotResult
+}
+
+func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFailures []string) (string, []string) {
+	status := "PASS"
+	var issues []string
+	if len(stepFailures) > 0 {
+		status = "FAIL"
+		issues = append(issues, stepFailures...)
+	}
+	if len(pExcs) > 0 {
+		status = "FAIL"
+		issues = append(issues, fmt.Sprintf("%d uncaught JS exception(s)", len(pExcs)))
+	}
+	if len(hFails) > 0 {
+		status = "FAIL"
+		issues = append(issues, fmt.Sprintf("%d HTTP >=400 response(s)", len(hFails)))
+	}
+	if audit.TextLength < 20 {
+		status = "FAIL"
+		issues = append(issues, "page appears empty (text_length < 20)")
+	}
+	if spec.ExpectComponent != "" && audit.InertiaComponent != "" && audit.InertiaComponent != spec.ExpectComponent {
+		status = "FAIL"
+		issues = append(issues, fmt.Sprintf("expected Inertia component %q, got %q", spec.ExpectComponent, audit.InertiaComponent))
+	}
+	if len(spec.ExpectColumns) > 0 && len(audit.InertiaColumns) > 0 {
+		if missing := missingStrings(spec.ExpectColumns, audit.InertiaColumns); len(missing) > 0 {
+			if status == "PASS" {
+				status = "WARN"
+			}
+			issues = append(issues, fmt.Sprintf("missing expected columns: %s", strings.Join(missing, ", ")))
+		}
+	}
+	if len(spec.ExpectFields) > 0 && len(audit.InertiaFields) > 0 {
+		if missing := missingStrings(spec.ExpectFields, audit.InertiaFields); len(missing) > 0 {
+			if status == "PASS" {
+				status = "WARN"
+			}
+			issues = append(issues, fmt.Sprintf("missing expected fields: %s", strings.Join(missing, ", ")))
+		}
+	}
+	if len(cErrs) > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("%d console error(s)", len(cErrs)))
+	}
+	if audit.HorizontalOverflow {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("horizontal overflow (%dpx > %dpx)", audit.ScrollWidth, audit.ClientWidth))
+	}
+	if audit.BrokenImages > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("%d broken image(s)", audit.BrokenImages))
+	}
+	if audit.ClippedElements > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("%d clipped interactive element(s)", audit.ClippedElements))
+	}
+	if audit.DarkWhiteLeaks > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, "white background leak detected in dark mode")
+	}
+	if audit.StuckLoading {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, "loading indicator text still visible on screen")
+	}
+	if audit.A11yMissingAlt > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("a11y: %d image(s) missing alt attribute", audit.A11yMissingAlt))
+	}
+	if len(audit.UntranslatedKeys) > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("untranslated keys: %s", strings.Join(audit.UntranslatedKeys, ", ")))
+	}
+	return status, issues
+}
+
+// filterAffectedRoutes keeps only routes whose schema hash changed since the last run
+// (or all routes if assets_hash changed or no previous hash cache exists).
+type hashCache struct {
+	AssetsHash string            `json:"assets_hash"`
+	Routes     map[string]string `json:"routes"`
+}
+
+func filterAffectedRoutes(m *manifest.Manifest, cachePath string) ([]manifest.Route, func()) {
+	var prev hashCache
+	if raw, err := os.ReadFile(cachePath); err == nil {
+		_ = json.Unmarshal(raw, &prev)
+	}
+	next := hashCache{
+		AssetsHash: m.AssetsHash,
+		Routes:     make(map[string]string, len(m.Routes)),
+	}
+	for _, r := range m.Routes {
+		if r.Hash != "" {
+			next.Routes[r.Name] = r.Hash
+		}
+	}
+	saveFn := func() {
+		_ = os.MkdirAll(filepath.Dir(cachePath), 0o755)
+		if b, err := json.MarshalIndent(next, "", "  "); err == nil {
+			_ = os.WriteFile(cachePath, b, 0o644)
+		}
+	}
+
+	// If no previous cache or frontend assets changed, run all routes.
+	if len(prev.Routes) == 0 || (m.AssetsHash != "" && prev.AssetsHash != m.AssetsHash) {
+		return m.Routes, saveFn
+	}
+
+	var affected []manifest.Route
+	for _, r := range m.Routes {
+		if r.Hash == "" || prev.Routes[r.Name] != r.Hash {
+			affected = append(affected, r)
+		}
+	}
+	return affected, saveFn
+}
+
+// tryInertiaNavigate attempts an in-page Inertia SPA link click for targetURL to avoid full HTML/JS reload.
+// Returns true if an Inertia link was clicked and the URL changed.
+func tryInertiaNavigate(ctx context.Context, cl *cdp.Client, targetURL string) bool {
+	u, err := url.Parse(targetURL)
+	if err != nil {
+		return false
+	}
+	path := u.Path
+	if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	expr := fmt.Sprintf(`(() => {
+		const app = document.getElementById('app');
+		if (!app || !app.dataset || !app.dataset.page) return false;
+		const want = %s;
+		const links = Array.from(document.querySelectorAll('a[href]'));
+		for (const a of links) {
+			const h = a.getAttribute('href') || '';
+			if (h === want || h === window.location.origin + want) {
+				a.click();
+				return true;
+			}
+		}
+		return false;
+	})()`, jsStr(path))
+	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return false
+	}
+	var wrap struct {
+		Result struct {
+			Value bool `json:"value"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &wrap)
+	return wrap.Result.Value
+}

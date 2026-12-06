@@ -21,18 +21,33 @@ loupe diff --base .loupe/before --cur .loupe/after
 
 # Start stdio MCP server for Claude Code / Codex / Antigravity
 loupe mcp
+
+# Only capture manifest routes whose schema hash changed since the last run
+loupe check --url http://localhost:8000/admin --affected
+
+# Stop the warm background Chrome daemon (reused automatically across runs)
+loupe stop
 ```
 
 ## Go Test Integration (`loupetest`)
 
 ```go
-func TestAdminVisuals(t *testing.T) {
-    loupetest.Check(t, srv.URL+"/admin", loupetest.Options{
-        Dark:           true,
-        Mobile:         true,
-        SkipIfNoChrome: true,
-    })
-}
+// Single-line visual check
+loupetest.Check(t, srv.URL+"/admin", loupetest.Options{
+    Dark:           true,
+    Mobile:         true,
+    SkipIfNoChrome: true,
+})
+
+// Parallel interactive CRUD & D&D flows sharing one Chrome process
+suite := loupetest.NewSuite(t, srv.URL)
+suite.Flow("orders-crud", "/admin/orders").
+    Click("New Order").
+    Fill("Order Number", "ORD-2026").
+    Select("Status", "Processing").
+    Click("Create Order").
+    AssertText("ORD-2026")
+suite.Run()
 ```
 
 ## Framework Manifest Protocol (`/_loupe/manifest.json`)

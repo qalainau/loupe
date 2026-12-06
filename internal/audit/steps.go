@@ -169,7 +169,10 @@ func runSteps(
 		switch st.Action {
 		case "goto":
 			targetURL := resolveRouteURL(baseURL, st.Value)
-			if _, err = cl.Call(ctx, "Page.navigate", map[string]any{"url": targetURL}); err == nil {
+			if tryInertiaNavigate(ctx, cl, targetURL) {
+				time.Sleep(35 * time.Millisecond)
+				settle()
+			} else if _, err = cl.Call(ctx, "Page.navigate", map[string]any{"url": targetURL}); err == nil {
 				time.Sleep(50 * time.Millisecond)
 				settle()
 			}

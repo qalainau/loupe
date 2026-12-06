@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +23,144 @@ type Browser struct {
 	cmd       *exec.Cmd
 	port      int
 	userDir   string
+	reused    bool
 	captureMu sync.Mutex
+}
+
+type daemonState struct {
+	Port    int    `json:"port"`
+	PID     int    `json:"pid"`
+	UserDir string `json:"user_dir"`
+}
+
+func daemonStatePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(os.TempDir(), "loupe-chrome.json")
+	}
+	return filepath.Join(home, ".cache", "loupe", "chrome.json")
+}
+
+// ConnectOrLaunch reuses a running local Loupe Chrome instance when reuse=true,
+// or launches a new persistent/ephemeral headless Chrome instance.
+func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, error) {
+	if !reuse {
+		return Launch(ctx, bin)
+	}
+	if b := tryConnectDaemon(); b != nil {
+		return b, nil
+	}
+	if bin == "" {
+		var err error
+		bin, err = FindChrome()
+		if err != nil {
+			return nil, err
+		}
+	}
+	port, err := freePort()
+	if err != nil {
+		return nil, err
+	}
+	userDir, err := os.MkdirTemp("", "loupe-chrome-daemon-*")
+	if err != nil {
+		return nil, err
+	}
+	// Detached command (no CommandContext) so Chrome stays warm across CLI invocations.
+	cmd := exec.Command(bin,
+		"--headless=new",
+		fmt.Sprintf("--remote-debugging-port=%d", port),
+		"--remote-allow-origins=*",
+		"--user-data-dir="+userDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-gpu",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--metrics-recording-only",
+		"--hide-scrollbars",
+		"about:blank",
+	)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(userDir)
+		return nil, err
+	}
+	if err := waitCDPReady(ctx, port); err != nil {
+		_ = cmd.Process.Kill()
+		_ = os.RemoveAll(userDir)
+		return nil, err
+	}
+	stPath := daemonStatePath()
+	_ = os.MkdirAll(filepath.Dir(stPath), 0o755)
+	raw, _ := json.Marshal(daemonState{Port: port, PID: cmd.Process.Pid, UserDir: userDir})
+	_ = os.WriteFile(stPath, raw, 0o644)
+	return &Browser{cmd: cmd, port: port, userDir: userDir, reused: true}, nil
+}
+
+// StopDaemon kills any warm Chrome daemon previously started by ConnectOrLaunch.
+func StopDaemon() error {
+	stPath := daemonStatePath()
+	raw, err := os.ReadFile(stPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var st daemonState
+	if json.Unmarshal(raw, &st) == nil {
+		if st.PID > 0 {
+			if proc, err := os.FindProcess(st.PID); err == nil {
+				_ = proc.Kill()
+			}
+		}
+		if st.UserDir != "" {
+			_ = os.RemoveAll(st.UserDir)
+		}
+	}
+	return os.Remove(stPath)
+}
+
+func tryConnectDaemon() *Browser {
+	raw, err := os.ReadFile(daemonStatePath())
+	if err != nil {
+		return nil
+	}
+	var st daemonState
+	if json.Unmarshal(raw, &st) != nil || st.Port <= 0 {
+		return nil
+	}
+	client := &http.Client{Timeout: 300 * time.Millisecond}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", st.Port))
+	if err != nil {
+		return nil
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	return &Browser{port: st.Port, userDir: st.UserDir, reused: true}
+}
+
+func waitCDPReady(ctx context.Context, port int) error {
+	deadline := time.Now().Add(10 * time.Second)
+	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(versionURL)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(60 * time.Millisecond):
+		}
+	}
+	return errors.New("timed out waiting for Chrome DevTools Protocol")
 }
 
 // LockCapture serializes bringToFront + captureScreenshot across parallel tabs
@@ -147,9 +285,9 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 	return nil, errors.New("timed out waiting for Chrome DevTools Protocol")
 }
 
-// Close kills Chrome and removes its temporary profile directory.
+// Close shuts down Chrome unless this Browser is a shared warm daemon.
 func (b *Browser) Close() {
-	if b == nil {
+	if b == nil || b.reused {
 		return
 	}
 	if b.cmd != nil && b.cmd.Process != nil {

@@ -17,6 +17,7 @@ type Manifest struct {
 	Prefix       string    `json:"prefix,omitempty"`
 	Locales      []string  `json:"locales,omitempty"`
 	RTLSupported bool      `json:"rtl_supported,omitempty"`
+	AssetsHash   string    `json:"assets_hash,omitempty"`
 	Routes       []Route   `json:"routes"`
 	Personas     []Persona `json:"personas,omitempty"`
 }
@@ -31,6 +32,7 @@ type Route struct {
 	ExpectColumns   []string `json:"expect_columns,omitempty"`
 	ExpectFields    []string `json:"expect_fields,omitempty"`
 	ExpectStatus    int      `json:"expect_status,omitempty"`
+	Hash            string   `json:"hash,omitempty"`
 	Steps           []Step   `json:"steps,omitempty"`
 }
 
