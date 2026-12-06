@@ -957,7 +957,12 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	var stepFailures []string
 	if len(spec.Steps) > 0 {
 		snapFn := func(snapName string) (string, error) {
-			raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
+			unlock := browser.LockCapture()
+			capCtx, capCancel := context.WithTimeout(ctx, 8*time.Second)
+			_, _ = cl.Call(capCtx, "Page.bringToFront", nil)
+			raw, err := cl.Call(capCtx, "Page.captureScreenshot", map[string]any{"format": "png"})
+			capCancel()
+			unlock()
 			if err != nil {
 				return "", err
 			}
@@ -974,7 +979,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 			p := filepath.Join(opts.OutDir, spec.Name+"-"+snapName+".png")
 			return p, os.WriteFile(p, b, 0o644)
 		}
-		stepResults, stepFailures = runSteps(ctx, cl, spec.Steps, snapFn)
+		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec.Steps, inflightCount, snapFn)
 	}
 
 	evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{

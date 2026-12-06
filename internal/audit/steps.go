@@ -11,8 +11,8 @@ import (
 	"github.com/qalainau/loupe/internal/manifest"
 )
 
-// waitStableJS waits until document is complete, fonts are ready, DOM mutations settle for quietMs,
-// and two animation frames complete (capped at maxWaitMs). Eliminates blind fixed sleeps.
+// waitStable waits until document is complete, fonts are ready, DOM mutations settle for quietMs,
+// and two animation frames complete (capped at maxWaitMs).
 func waitStable(ctx context.Context, cl *cdp.Client, quietMs, maxWaitMs int) {
 	if quietMs <= 0 {
 		quietMs = 45
@@ -64,55 +64,202 @@ func waitStable(ctx context.Context, cl *cdp.Client, quietMs, maxWaitMs int) {
 
 // StepResult records the outcome of a single interaction/assertion step.
 type StepResult struct {
-	Action   string `json:"action"`
-	Selector string `json:"selector,omitempty"`
-	OK       bool   `json:"ok"`
-	Error    string `json:"error,omitempty"`
-	SnapPath string `json:"snap_path,omitempty"`
+	Action     string `json:"action"`
+	Target     string `json:"target,omitempty"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	SnapPath   string `json:"snap_path,omitempty"`
+	DurationMs int64  `json:"duration_ms"`
 }
 
-func runSteps(ctx context.Context, cl *cdp.Client, steps []manifest.Step, snapFn func(name string) (string, error)) ([]StepResult, []string) {
+// Shared JS helper to resolve an element by CSS selector, form label, or button/link visible text.
+const locateElementJS = `
+const findEl = (sel, label, text) => {
+  if (sel) {
+    const el = document.querySelector(sel);
+    if (el) return el;
+  }
+  if (label) {
+    const needle = label.trim().toLowerCase();
+    // 1. Matching <label> (via for= or nested input)
+    for (const lb of document.querySelectorAll('label')) {
+      const lt = (lb.innerText || lb.textContent || '').replace(/\*/g, '').trim().toLowerCase();
+      if (lt === needle || lt.includes(needle)) {
+        const forId = lb.getAttribute('for');
+        if (forId) {
+          const target = document.getElementById(forId);
+          if (target) return target;
+        }
+        const nested = lb.querySelector('input, select, textarea');
+        if (nested) return nested;
+        if (lb.parentElement) {
+          const sib = lb.parentElement.querySelector('input, select, textarea');
+          if (sib) return sib;
+        }
+      }
+    }
+    // 2. Matching aria-label, placeholder, or name
+    for (const el of document.querySelectorAll('input, select, textarea')) {
+      const al = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+      const ph = (el.getAttribute('placeholder') || '').trim().toLowerCase();
+      const nm = (el.getAttribute('name') || '').trim().toLowerCase();
+      if (al === needle || ph === needle || nm === needle || al.includes(needle) || ph.includes(needle)) {
+        return el;
+      }
+    }
+  }
+  if (text) {
+    const needle = text.trim().toLowerCase();
+    const clickables = document.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]');
+    let partial = null;
+    for (const el of clickables) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (t === needle) return el;
+      if (!partial && t.includes(needle)) partial = el;
+    }
+    if (partial) return partial;
+  }
+  return null;
+};
+`
+
+func stepTargetSummary(st manifest.Step) string {
+	if st.Selector != "" {
+		return st.Selector
+	}
+	if st.Label != "" {
+		return "label:" + st.Label
+	}
+	if st.Text != "" {
+		return "text:" + st.Text
+	}
+	return st.Value
+}
+
+func runSteps(
+	ctx context.Context,
+	cl *cdp.Client,
+	baseURL string,
+	steps []manifest.Step,
+	inflightCount func() int,
+	snapFn func(name string) (string, error),
+) ([]StepResult, []string) {
 	var results []StepResult
 	var failures []string
 
+	settle := func() {
+		if inflightCount != nil {
+			waitNetworkIdle(ctx, inflightCount, 80, 3500)
+		}
+		waitStable(ctx, cl, 40, 2000)
+		if inflightCount != nil && inflightCount() > 0 {
+			waitNetworkIdle(ctx, inflightCount, 80, 2500)
+			waitStable(ctx, cl, 35, 1000)
+		}
+	}
+
 	for i, st := range steps {
-		res := StepResult{Action: st.Action, Selector: st.Selector, OK: true}
+		t0 := time.Now()
+		res := StepResult{Action: st.Action, Target: stepTargetSummary(st), OK: true}
 		var err error
 
 		switch st.Action {
-		case "click":
+		case "goto":
+			targetURL := resolveRouteURL(baseURL, st.Value)
+			if _, err = cl.Call(ctx, "Page.navigate", map[string]any{"url": targetURL}); err == nil {
+				time.Sleep(50 * time.Millisecond)
+				settle()
+			}
+
+		case "click", "submit":
+			sel := st.Selector
+			if st.Action == "submit" && sel == "" && st.Text == "" && st.Label == "" {
+				sel = `button[type="submit"], input[type="submit"]`
+			}
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				const el = document.querySelector(%s);
-				if (!el) return 'selector not found: ' + %s;
+				%s
+				const el = findEl(%s, %s, %s);
+				if (!el) return 'clickable not found: ' + %s;
 				el.scrollIntoView({ block: 'center' });
 				el.click();
 				return '';
-			})()`, jsStr(st.Selector), jsStr(st.Selector)))
+			})()`, locateElementJS, jsStr(sel), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st))))
 			if err == nil {
-				waitStable(ctx, cl, 45, 1500)
+				time.Sleep(40 * time.Millisecond)
+				settle()
 			}
 
 		case "fill":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				const el = document.querySelector(%s);
-				if (!el) return 'selector not found: ' + %s;
+				%s
+				const el = findEl(%s, %s, %s);
+				if (!el) return 'input not found: ' + %s;
+				el.scrollIntoView({ block: 'center' });
+				el.focus();
 				const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
 				const desc = Object.getOwnPropertyDescriptor(proto, 'value');
 				if (desc && desc.set) desc.set.call(el, %s);
 				else el.value = %s;
 				el.dispatchEvent(new Event('input', { bubbles: true }));
 				el.dispatchEvent(new Event('change', { bubbles: true }));
+				el.dispatchEvent(new Event('blur', { bubbles: true }));
 				return '';
-			})()`, jsStr(st.Selector), jsStr(st.Selector), jsStr(st.Value), jsStr(st.Value)))
+			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value), jsStr(st.Value)))
 
 		case "select":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				const el = document.querySelector(%s);
-				if (!el) return 'selector not found: ' + %s;
-				el.value = %s;
+				%s
+				const el = findEl(%s, %s, %s);
+				if (!el || el.tagName !== 'SELECT') return 'select not found: ' + %s;
+				const want = %s;
+				let matched = false;
+				for (const opt of el.options) {
+					if (opt.value === want || (opt.text || '').trim().toLowerCase() === want.trim().toLowerCase()) {
+						el.value = opt.value;
+						matched = true;
+						break;
+					}
+				}
+				if (!matched) el.value = want;
+				el.dispatchEvent(new Event('input', { bubbles: true }));
 				el.dispatchEvent(new Event('change', { bubbles: true }));
 				return '';
-			})()`, jsStr(st.Selector), jsStr(st.Selector), jsStr(st.Value)))
+			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value)))
+
+		case "check", "uncheck":
+			want := st.Action == "check"
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				%s
+				const el = findEl(%s, %s, %s);
+				if (!el) return 'checkbox/toggle not found: ' + %s;
+				if (el.checked !== %t) {
+					el.click();
+				}
+				return '';
+			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), want))
+
+		case "press":
+			key := st.Value
+			if key == "" {
+				key = "Enter"
+			}
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				const el = document.activeElement || document.body;
+				const init = { key: %s, bubbles: true, cancelable: true };
+				el.dispatchEvent(new KeyboardEvent('keydown', init));
+				el.dispatchEvent(new KeyboardEvent('keyup', init));
+				if (%s === 'Enter' && el.form) {
+					if (el.form.requestSubmit) el.form.requestSubmit();
+					else el.form.submit();
+				}
+				return '';
+			})()`, jsStr(key), jsStr(key)))
+			if err == nil {
+				time.Sleep(40 * time.Millisecond)
+				settle()
+			}
 
 		case "scroll":
 			target := st.Value
@@ -137,12 +284,12 @@ func runSteps(ctx context.Context, cl *cdp.Client, steps []manifest.Step, snapFn
 		case "wait_text":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
 				const needle = %s;
-				const deadline = Date.now() + 3000;
+				const deadline = Date.now() + 4000;
 				const check = () => {
 					const txt = (document.body && document.body.innerText) || '';
 					if (txt.includes(needle)) return resolve('');
 					if (Date.now() > deadline) return resolve('timed out waiting for text: ' + needle);
-					setTimeout(check, 40);
+					setTimeout(check, 35);
 				};
 				check();
 			})`, jsStr(st.Value)))
@@ -150,11 +297,11 @@ func runSteps(ctx context.Context, cl *cdp.Client, steps []manifest.Step, snapFn
 		case "wait_selector":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
 				const sel = %s;
-				const deadline = Date.now() + 3000;
+				const deadline = Date.now() + 4000;
 				const check = () => {
 					if (document.querySelector(sel)) return resolve('');
 					if (Date.now() > deadline) return resolve('timed out waiting for selector: ' + sel);
-					setTimeout(check, 40);
+					setTimeout(check, 35);
 				};
 				check();
 			})`, jsStr(st.Selector)))
@@ -165,10 +312,32 @@ func runSteps(ctx context.Context, cl *cdp.Client, steps []manifest.Step, snapFn
 				return txt.includes(%s) ? '' : ('expected text not found: ' + %s);
 			})()`, jsStr(st.Value), jsStr(st.Value)))
 
+		case "assert_no_text":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				const txt = (document.body && document.body.innerText) || '';
+				return !txt.includes(%s) ? '' : ('unexpected text still present: ' + %s);
+			})()`, jsStr(st.Value), jsStr(st.Value)))
+
 		case "assert_selector":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
 				return document.querySelector(%s) ? '' : ('expected selector not found: ' + %s);
 			})()`, jsStr(st.Selector), jsStr(st.Selector)))
+
+		case "assert_url":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				const cur = window.location.href;
+				return cur.includes(%s) ? '' : ('expected URL to include ' + %s + ', got ' + cur);
+			})()`, jsStr(st.Value), jsStr(st.Value)))
+
+		case "assert_value":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				%s
+				const el = findEl(%s, %s, %s);
+				if (!el) return 'field not found for assert_value: ' + %s;
+				const got = String(el.value ?? '');
+				const want = %s;
+				return got === want ? '' : ('expected value ' + JSON.stringify(want) + ', got ' + JSON.stringify(got));
+			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value)))
 
 		case "assert_no_overflow":
 			err = evalStepJS(ctx, cl, `(() => {
@@ -190,12 +359,20 @@ func runSteps(ctx context.Context, cl *cdp.Client, steps []manifest.Step, snapFn
 			err = fmt.Errorf("unknown step action %q", st.Action)
 		}
 
+		res.DurationMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			res.OK = false
 			res.Error = err.Error()
+			// Auto-capture failure screenshot for instant AI/human debugging
+			if p, sErr := snapFn(fmt.Sprintf("fail-step-%d", i+1)); sErr == nil {
+				res.SnapPath = p
+			}
 			failures = append(failures, fmt.Sprintf("step[%d] %s: %s", i, st.Action, err.Error()))
 		}
 		results = append(results, res)
+		if err != nil {
+			break // Stop flow on first failed step so cascading errors don't obscure root cause
+		}
 	}
 	return results, failures
 }

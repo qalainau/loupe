@@ -36,10 +36,12 @@ type Route struct {
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
-	Action   string `json:"action"`             // click, fill, select, scroll, wait_text, wait_selector, assert_text, assert_selector, assert_no_overflow, snap
-	Selector string `json:"selector,omitempty"` // CSS selector
-	Value    string `json:"value,omitempty"`    // text/value/scroll target
-	Name     string `json:"name,omitempty"`     // optional snapshot name for "snap"
+	Action   string `yaml:"action" json:"action"`                         // goto, click, fill, select, check, uncheck, submit, press, scroll, wait_text, wait_selector, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_no_overflow, snap
+	Selector string `yaml:"selector,omitempty" json:"selector,omitempty"` // CSS selector
+	Label    string `yaml:"label,omitempty" json:"label,omitempty"`       // Form field label / aria-label / placeholder / name
+	Text     string `yaml:"text,omitempty" json:"text,omitempty"`         // Button/link visible text
+	Value    string `yaml:"value,omitempty" json:"value,omitempty"`       // Input value, expected text, URL substring, key name, or scroll target
+	Name     string `yaml:"name,omitempty" json:"name,omitempty"`         // Optional snapshot name for "snap"
 }
 
 // Persona defines an authentication identity (headers/cookies) for role-based visual sweeps.
