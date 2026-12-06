@@ -37,7 +37,9 @@ func WriteContactSheet(path string, tiles []Tile) error {
 		return nil
 	}
 	cols := 3
-	if len(tiles) <= 4 {
+	if len(tiles) >= 13 {
+		cols = 4
+	} else if len(tiles) <= 4 {
 		cols = 2
 	}
 	if len(tiles) == 1 {
@@ -79,6 +81,11 @@ func WriteContactSheet(path string, tiles []Tile) error {
 		header := fmt.Sprintf("[%s] %s", t.Status, t.Label)
 		if t.DurationMs > 0 {
 			header = fmt.Sprintf("%s (%dms)", header, t.DurationMs)
+		}
+		// Clip header text so it never overflows into adjacent tiles (6*2 = 12px per char).
+		maxChars := (tileW - 40) / 12
+		if len(header) > maxChars && maxChars > 3 {
+			header = header[:maxChars-3] + "..."
 		}
 		drawString5x7(canvas, x0+32, y0+10, header, color.RGBA{241, 245, 249, 255}, 2)
 

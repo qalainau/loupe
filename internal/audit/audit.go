@@ -86,6 +86,10 @@ type DOMAudit struct {
 	HorizontalOverflow bool     `json:"horizontal_overflow"`
 	BrokenImages       int      `json:"broken_images"`
 	ClippedElements    int      `json:"clipped_elements"`
+	DarkWhiteLeaks     int      `json:"dark_white_leaks,omitempty"`
+	A11yMissingAlt     int      `json:"a11y_missing_alt,omitempty"`
+	A11yEmptyButtons   int      `json:"a11y_empty_buttons,omitempty"`
+	StuckLoading       bool     `json:"stuck_loading,omitempty"`
 	UntranslatedKeys   []string `json:"untranslated_keys,omitempty"`
 	SidebarLinks       []string `json:"sidebar_links,omitempty"`
 	RowLinks           []string `json:"row_links,omitempty"`
@@ -244,31 +248,49 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				specs = append(specs, ShotSpec{Name: "home-rtl", URL: baseURL, Width: 1440, Height: 900, RTL: true, WaitMs: opts.WaitMs})
 			}
 
-			slug := opts.Resource
-			if slug == "" {
-				slug = PickFirstResourceSlug(baseURL, dashRes.Audit.SidebarLinks)
-			}
-			if slug != "" {
-				idxURL := baseURL + "/" + slug
-				idxSpec := ShotSpec{Name: slug + "-index", URL: idxURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
-				idxRes, err := captureShot(ctx, browser, idxSpec, opts)
-				if err != nil {
-					return nil, fmt.Errorf("capture %s index: %w", slug, err)
+			if opts.All {
+				// Generic --all sweep: discover all same-prefix sidebar links (up to 20 pages)
+				discovered := DiscoverSidebarPages(baseURL, dashRes.Audit.SidebarLinks, 20)
+				for _, pageURL := range discovered {
+					name := sanitizeName(strings.TrimPrefix(pageURL, baseURL))
+					if name == "" || name == "root" {
+						continue
+					}
+					specs = append(specs, ShotSpec{Name: name, URL: pageURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+					if opts.Dark {
+						specs = append(specs, ShotSpec{Name: name + "-dark", URL: pageURL, Width: 1440, Height: 900, Dark: true, WaitMs: opts.WaitMs})
+					}
+					if opts.Mobile {
+						specs = append(specs, ShotSpec{Name: name + "-mobile", URL: pageURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
+					}
 				}
-				shots = append(shots, idxRes)
+			} else {
+				slug := opts.Resource
+				if slug == "" {
+					slug = PickFirstResourceSlug(baseURL, dashRes.Audit.SidebarLinks)
+				}
+				if slug != "" {
+					idxURL := baseURL + "/" + slug
+					idxSpec := ShotSpec{Name: slug + "-index", URL: idxURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
+					idxRes, err := captureShot(ctx, browser, idxSpec, opts)
+					if err != nil {
+						return nil, fmt.Errorf("capture %s index: %w", slug, err)
+					}
+					shots = append(shots, idxRes)
 
-				if hasCreateLink(baseURL, slug, idxRes.Audit.RowLinks) {
-					specs = append(specs, ShotSpec{Name: slug + "-create", URL: idxURL + "/create", Width: 1440, Height: 900, WaitMs: opts.WaitMs})
-				}
-				viewURL, editURL := DiscoverRecordURLs(baseURL, slug, idxRes.Audit.RowLinks)
-				if viewURL != "" {
-					specs = append(specs, ShotSpec{Name: slug + "-view", URL: viewURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
-				}
-				if editURL != "" {
-					specs = append(specs, ShotSpec{Name: slug + "-edit", URL: editURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
-				}
-				if opts.Mobile {
-					specs = append(specs, ShotSpec{Name: slug + "-index-mobile", URL: idxURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
+					if hasCreateLink(baseURL, slug, idxRes.Audit.RowLinks) {
+						specs = append(specs, ShotSpec{Name: slug + "-create", URL: idxURL + "/create", Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+					}
+					viewURL, editURL := DiscoverRecordURLs(baseURL, slug, idxRes.Audit.RowLinks)
+					if viewURL != "" {
+						specs = append(specs, ShotSpec{Name: slug + "-view", URL: viewURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+					}
+					if editURL != "" {
+						specs = append(specs, ShotSpec{Name: slug + "-edit", URL: editURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+					}
+					if opts.Mobile {
+						specs = append(specs, ShotSpec{Name: slug + "-index-mobile", URL: idxURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
+					}
 				}
 			}
 		}
@@ -631,6 +653,47 @@ const auditJS = `(() => {
     for (const m of new Set(matches)) untranslated.push(m);
   }
 
+  // Basic zero-dependency a11y checks
+  let missingAlt = 0;
+  for (const img of imgs) {
+    const r = img.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    if (img.getAttribute('alt') === null && img.getAttribute('aria-hidden') !== 'true') missingAlt++;
+  }
+  let emptyButtons = 0;
+  for (const btn of document.querySelectorAll('button')) {
+    const r = btn.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const style = window.getComputedStyle(btn);
+    if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+    const label = (btn.innerText || '').trim() || btn.getAttribute('aria-label') || btn.getAttribute('title') || '';
+    if (!label) emptyButtons++;
+  }
+
+  // Detect stuck loading/spinner text
+  const stuckLoading = /(?:読み込み中|集計しています|Loading\.\.\.)/.test(text);
+
+  // Detect large white background leaks when dark mode is active
+  let darkWhiteLeaks = 0;
+  const isDark = document.documentElement.classList.contains('dark');
+  if (isDark) {
+    const vpArea = window.innerWidth * window.innerHeight;
+    const containers = document.querySelectorAll('main div, main section, main article, main form');
+    for (const el of containers) {
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height < vpArea * 0.15) continue;
+      const bg = window.getComputedStyle(el).backgroundColor;
+      const m = bg && bg.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (m) {
+        const rr = +m[1], gg = +m[2], bb = +m[3], aa = m[4] !== undefined ? +m[4] : 1;
+        if (aa > 0.8 && rr >= 245 && gg >= 245 && bb >= 245) {
+          darkWhiteLeaks++;
+          break;
+        }
+      }
+    }
+  }
+
   let inertiaComponent = '';
   let inertiaColumns = [];
   let inertiaFields = [];
@@ -672,6 +735,10 @@ const auditJS = `(() => {
     horizontal_overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
     broken_images: brokenImages,
     clipped_elements: clipped,
+    dark_white_leaks: darkWhiteLeaks,
+    a11y_missing_alt: missingAlt,
+    a11y_empty_buttons: emptyButtons,
+    stuck_loading: stuckLoading,
     untranslated_keys: untranslated,
     sidebar_links: Array.from(new Set(sidebarLinks)),
     row_links: Array.from(new Set(rowLinks)).slice(0, 60)
@@ -715,11 +782,13 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		return ShotResult{}, err
 	}
 
+	scheme := "light"
 	if spec.Dark {
-		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
-			"features": []map[string]string{{"name": "prefers-color-scheme", "value": "dark"}},
-		})
+		scheme = "dark"
 	}
+	_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+	})
 
 	var (
 		evMu           sync.Mutex
@@ -860,6 +929,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	if spec.Dark {
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression": `document.documentElement.classList.add('dark');`,
+		})
+	} else {
+		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
+			"expression": `document.documentElement.classList.remove('dark');`,
 		})
 	}
 	if spec.RTL {
@@ -1017,7 +1090,25 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		}
 		issues = append(issues, fmt.Sprintf("%d clipped interactive element(s)", audit.ClippedElements))
 	}
-	if len(audit.UntranslatedKeys) > 0 {
+	if audit.DarkWhiteLeaks > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, "white background leak detected in dark mode")
+	}
+	if audit.StuckLoading {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, "loading indicator text still visible on screen")
+	}
+	if audit.A11yMissingAlt > 0 {
+		if status == "PASS" {
+			status = "WARN"
+		}
+		issues = append(issues, fmt.Sprintf("a11y: %d image(s) missing alt attribute", audit.A11yMissingAlt))
+	}
+	if audit.UntranslatedKeys != nil && len(audit.UntranslatedKeys) > 0 {
 		if status == "PASS" {
 			status = "WARN"
 		}
@@ -1095,6 +1186,51 @@ func missingStrings(expected, actual []string) []string {
 		}
 	}
 	return missing
+}
+
+// DiscoverSidebarPages collects unique same-prefix sidebar URLs for generic --all sweeps.
+func DiscoverSidebarPages(baseURL string, links []string, limit int) []string {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil
+	}
+	origin := u.Scheme + "://" + u.Host
+	prefix := strings.TrimRight(u.Path, "/")
+	skip := map[string]bool{
+		"": true, "login": true, "logout": true, "profile": true,
+		"health": true, "metrics": true, "backup.sql.gz": true,
+	}
+	seen := map[string]bool{strings.TrimRight(baseURL, "/"): true}
+	var out []string
+	for _, href := range links {
+		p := href
+		if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+			pu, err := url.Parse(p)
+			if err != nil || pu.Host != u.Host {
+				continue
+			}
+			p = pu.Path
+		}
+		p = strings.Split(p, "?")[0]
+		p = strings.TrimRight(p, "/")
+		if !strings.HasPrefix(p, prefix+"/") {
+			continue
+		}
+		rest := strings.TrimPrefix(p, prefix+"/")
+		if skip[rest] || strings.HasSuffix(rest, ".csv") || strings.HasSuffix(rest, ".pdf") {
+			continue
+		}
+		full := origin + p
+		if seen[full] {
+			continue
+		}
+		seen[full] = true
+		out = append(out, full)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 // PickFirstResourceSlug extracts a primary resource slug from admin sidebar links.
