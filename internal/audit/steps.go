@@ -145,6 +145,7 @@ func runSteps(
 	steps []manifest.Step,
 	inflightCount func() int,
 	netIntercept *networkInterceptor,
+	filmstrip bool,
 	snapFn func(name string) (string, error),
 ) ([]StepResult, []string) {
 	var results []StepResult
@@ -487,6 +488,10 @@ func runSteps(
 				res.SnapPath = p
 			}
 			failures = append(failures, fmt.Sprintf("step[%d] %s: %s", i, st.Action, err.Error()))
+		} else if filmstrip && st.Action != "snap" && res.SnapPath == "" {
+			if p, sErr := snapFn(fmt.Sprintf("film-%02d-%s", i+1, st.Action)); sErr == nil {
+				res.SnapPath = p
+			}
 		}
 		results = append(results, res)
 		if err != nil {

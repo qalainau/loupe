@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -364,6 +365,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		evMu.Unlock()
 
 		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
+		var snapPath string
+		if opts.Snapshots || status != "PASS" {
+			snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, sp.Name)
+		}
 		out[i] = indexedResult{
 			idx: it.idx,
 			res: ShotResult{
@@ -377,6 +382,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				Audit:          auditData,
 				DurationMs:     time.Since(varStarted).Milliseconds(),
 				ImagePath:      imgPath,
+				SnapshotPath:   snapPath,
 				img:            decoded,
 			},
 		}
@@ -560,4 +566,37 @@ func tryInertiaNavigate(ctx context.Context, cl *cdp.Client, targetURL string) b
 	}
 	_ = json.Unmarshal(raw, &wrap)
 	return wrap.Result.Value
+}
+
+func saveMHTMLSnapshot(ctx context.Context, cl *cdp.Client, outDir, name string) string {
+	snapCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	raw, err := cl.Call(snapCtx, "Page.captureSnapshot", map[string]any{"format": "mhtml"})
+	if err != nil {
+		return ""
+	}
+	var wrap struct {
+		Data string `json:"data"`
+	}
+	if json.Unmarshal(raw, &wrap) != nil || wrap.Data == "" {
+		return ""
+	}
+	p := filepath.Join(outDir, name+".mhtml")
+	if err := os.WriteFile(p, []byte(wrap.Data), 0o644); err != nil {
+		return ""
+	}
+	return p
+}
+
+func detectProjectMeta() (project, branch, commit string) {
+	if wd, err := os.Getwd(); err == nil {
+		project = filepath.Base(wd)
+	}
+	if out, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+		branch = strings.TrimSpace(string(out))
+	}
+	if out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output(); err == nil {
+		commit = strings.TrimSpace(string(out))
+	}
+	return project, branch, commit
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
+	"github.com/qalainau/loupe/internal/ingest"
 	"github.com/qalainau/loupe/internal/manifest"
 	"github.com/qalainau/loupe/internal/runner"
 	"github.com/qalainau/loupe/internal/sheet"
@@ -47,6 +48,9 @@ type Options struct {
 	ChromeBin    string            `json:"chrome_bin,omitempty"`
 	ReuseBrowser bool              `json:"reuse_browser,omitempty"`
 	Affected     bool              `json:"affected,omitempty"`
+	Snapshots    bool              `json:"snapshots,omitempty"`  // always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)
+	Filmstrip    bool              `json:"filmstrip,omitempty"`  // capture a thumbnail after every interaction step
+	ViewerURL    string            `json:"viewer_url,omitempty"` // optional override for Loupe Pro ingest URL
 }
 
 // CookieSpec defines an HTTP cookie injected into Chrome before navigation.
@@ -110,6 +114,7 @@ type ShotResult struct {
 	Audit          DOMAudit     `json:"audit"`
 	DurationMs     int64       `json:"duration_ms"`
 	ImagePath      string      `json:"image_path"`
+	SnapshotPath   string      `json:"snapshot_path,omitempty"`
 	img            image.Image `json:"-"`
 }
 
@@ -123,8 +128,12 @@ type Summary struct {
 
 // Report is the top-level JSON output of `loupe check`.
 type Report struct {
+	RunID           string       `json:"run_id"`
+	Project         string       `json:"project,omitempty"`
+	GitBranch       string       `json:"git_branch,omitempty"`
+	GitCommit       string       `json:"git_commit,omitempty"`
 	BaseURL         string       `json:"base_url"`
-	Mode            string       `json:"mode"` // manifest, explicit, auto
+	Mode            string       `json:"mode"` // manifest, explicit, auto, config
 	Framework       string       `json:"framework,omitempty"`
 	StartedAt       string       `json:"started_at"`
 	TotalDurationMs int64        `json:"total_duration_ms"`
@@ -354,7 +363,12 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, fmt.Errorf("contact sheet: %w", err)
 	}
 
+	project, branch, commit := detectProjectMeta()
 	rep := &Report{
+		RunID:           fmt.Sprintf("%s-%04d", started.Format("20060102-150405"), started.Nanosecond()/100000%10000),
+		Project:         project,
+		GitBranch:       branch,
+		GitCommit:       commit,
 		BaseURL:         baseURL,
 		Mode:            mode,
 		Framework:       framework,
@@ -370,6 +384,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if err := os.WriteFile(filepath.Join(opts.OutDir, "report.json"), raw, 0o644); err != nil {
 		return nil, err
 	}
+	ingest.Send(rep, opts.ViewerURL)
 	return rep, nil
 }
 
@@ -989,7 +1004,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 			p := filepath.Join(opts.OutDir, spec.Name+"-"+snapName+".png")
 			return p, os.WriteFile(p, b, 0o644)
 		}
-		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec.Steps, inflightCount, netIntercept, snapFn)
+		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec.Steps, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
 	}
 
@@ -1044,91 +1059,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	st := serverTiming
 	evMu.Unlock()
 
-	status := "PASS"
-	var issues []string
-	if len(stepFailures) > 0 {
-		status = "FAIL"
-		issues = append(issues, stepFailures...)
-	}
-	if len(pExcs) > 0 {
-		status = "FAIL"
-		issues = append(issues, fmt.Sprintf("%d uncaught JS exception(s)", len(pExcs)))
-	}
-	if len(hFails) > 0 {
-		status = "FAIL"
-		issues = append(issues, fmt.Sprintf("%d HTTP >=400 response(s)", len(hFails)))
-	}
-	if audit.TextLength < 20 {
-		status = "FAIL"
-		issues = append(issues, "page appears empty (text_length < 20)")
-	}
-	if spec.ExpectComponent != "" && audit.InertiaComponent != "" && audit.InertiaComponent != spec.ExpectComponent {
-		status = "FAIL"
-		issues = append(issues, fmt.Sprintf("expected Inertia component %q, got %q", spec.ExpectComponent, audit.InertiaComponent))
-	}
-	if len(spec.ExpectColumns) > 0 && len(audit.InertiaColumns) > 0 {
-		if missing := missingStrings(spec.ExpectColumns, audit.InertiaColumns); len(missing) > 0 {
-			if status == "PASS" {
-				status = "WARN"
-			}
-			issues = append(issues, fmt.Sprintf("missing expected columns: %s", strings.Join(missing, ", ")))
-		}
-	}
-	if len(spec.ExpectFields) > 0 && len(audit.InertiaFields) > 0 {
-		if missing := missingStrings(spec.ExpectFields, audit.InertiaFields); len(missing) > 0 {
-			if status == "PASS" {
-				status = "WARN"
-			}
-			issues = append(issues, fmt.Sprintf("missing expected fields: %s", strings.Join(missing, ", ")))
-		}
-	}
-	if len(cErrs) > 0 {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, fmt.Sprintf("%d console error(s)", len(cErrs)))
-	}
-	if audit.HorizontalOverflow {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, fmt.Sprintf("horizontal overflow (%dpx > %dpx)", audit.ScrollWidth, audit.ClientWidth))
-	}
-	if audit.BrokenImages > 0 {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, fmt.Sprintf("%d broken image(s)", audit.BrokenImages))
-	}
-	if audit.ClippedElements > 0 {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, fmt.Sprintf("%d clipped interactive element(s)", audit.ClippedElements))
-	}
-	if audit.DarkWhiteLeaks > 0 {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, "white background leak detected in dark mode")
-	}
-	if audit.StuckLoading {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, "loading indicator text still visible on screen")
-	}
-	if audit.A11yMissingAlt > 0 {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, fmt.Sprintf("a11y: %d image(s) missing alt attribute", audit.A11yMissingAlt))
-	}
-	if audit.UntranslatedKeys != nil && len(audit.UntranslatedKeys) > 0 {
-		if status == "PASS" {
-			status = "WARN"
-		}
-		issues = append(issues, fmt.Sprintf("untranslated keys: %s", strings.Join(audit.UntranslatedKeys, ", ")))
+	status, issues := evaluateAudit(spec, audit, cErrs, pExcs, hFails, stepFailures)
+	var snapPath string
+	if opts.Snapshots || status != "PASS" {
+		snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, spec.Name)
 	}
 
 	return ShotResult{
@@ -1143,6 +1077,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		Audit:          audit,
 		DurationMs:     time.Since(started).Milliseconds(),
 		ImagePath:      imgPath,
+		SnapshotPath:   snapPath,
 		img:            decoded,
 	}, nil
 }
