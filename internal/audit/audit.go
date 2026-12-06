@@ -51,6 +51,7 @@ type Options struct {
 	Snapshots    bool              `json:"snapshots,omitempty"`  // always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)
 	Filmstrip    bool              `json:"filmstrip,omitempty"`  // capture a thumbnail after every interaction step
 	ReadOnly     bool              `json:"read_only,omitempty"`  // production safety guard: block POST/PUT/PATCH/DELETE during capture
+	SessionCache bool              `json:"session_cache,omitempty"` // cache login cookies in .loupe/sessions/ (0600) to skip repeated logins
 	Personas     []PersonaConfig   `json:"personas,omitempty"`   // multi-role/multi-tenant isolated BrowserContexts
 	ViewerURL    string            `json:"viewer_url,omitempty"` // optional override for Loupe Pro ingest URL
 }
@@ -209,8 +210,16 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if loginURL == "" {
 			loginURL = baseURL + "/login"
 		}
-		if err := performFormLoginInContext(ctx, browser, "", loginURL, opts.Email, opts.Password, opts.Headers, opts.Cookies); err != nil {
-			return nil, fmt.Errorf("form login failed: %w", err)
+		needLogin := true
+		if opts.SessionCache && loadCachedSession(ctx, browser, "", baseURL, "default") {
+			if sessionStillValid(ctx, browser, "", baseURL, loginURL) {
+				needLogin = false
+			}
+		}
+		if needLogin {
+			if err := performFormLoginInContext(ctx, browser, "", loginURL, opts.Email, opts.Password, opts.Headers, opts.Cookies, opts.SessionCache, baseURL, "default"); err != nil {
+				return nil, fmt.Errorf("form login failed: %w", err)
+			}
 		}
 	}
 
@@ -233,8 +242,16 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				if lURL == "" {
 					lURL = baseURL + "/login"
 				}
-				if err := performFormLoginInContext(ctx, browser, bcID, lURL, p.Email, p.Password, p.Headers, p.Cookies); err != nil {
-					return nil, fmt.Errorf("login for persona %q: %w", p.Name, err)
+				needLogin := true
+				if opts.SessionCache && loadCachedSession(ctx, browser, bcID, baseURL, p.Name) {
+					if sessionStillValid(ctx, browser, bcID, baseURL, lURL) {
+						needLogin = false
+					}
+				}
+				if needLogin {
+					if err := performFormLoginInContext(ctx, browser, bcID, lURL, p.Email, p.Password, p.Headers, p.Cookies, opts.SessionCache, baseURL, p.Name); err != nil {
+						return nil, fmt.Errorf("login for persona %q: %w", p.Name, err)
+					}
 				}
 			}
 		}
@@ -601,7 +618,7 @@ func DiffDirs(baselineDir, currentDir, outDir string, thresholdPct float64) (*Di
 	return rep, nil
 }
 
-func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browserContextID, loginURL, email, password string, headers map[string]string, cookies []CookieSpec) error {
+func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browserContextID, loginURL, email, password string, headers map[string]string, cookies []CookieSpec, cacheSession bool, baseURL, persona string) error {
 	tab, err := browser.NewTabInContext(browserContextID)
 	if err != nil {
 		return err
@@ -651,6 +668,9 @@ func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browse
 		return err
 	}
 	time.Sleep(1200 * time.Millisecond)
+	if cacheSession {
+		saveCachedSession(ctx, cl, baseURL, persona)
+	}
 	return nil
 }
 
