@@ -411,6 +411,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		if opts.Snapshots || status != "PASS" {
 			snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, sp.Name)
 		}
+		cookiesPath := saveShotCookies(ctx, cl, opts.OutDir, sp.Name, sp.URL)
 		out[i] = indexedResult{
 			idx: it.idx,
 			res: ShotResult{
@@ -425,6 +426,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				DurationMs:     time.Since(varStarted).Milliseconds(),
 				ImagePath:      imgPath,
 				SnapshotPath:   snapPath,
+				CookiesPath:    cookiesPath,
 				img:            decoded,
 			},
 		}
@@ -625,6 +627,30 @@ func saveMHTMLSnapshot(ctx context.Context, cl *cdp.Client, outDir, name string)
 	}
 	p := filepath.Join(outDir, name+".mhtml")
 	if err := os.WriteFile(p, []byte(wrap.Data), 0o644); err != nil {
+		return ""
+	}
+	return p
+}
+
+func saveShotCookies(ctx context.Context, cl *cdp.Client, outDir, name, pageURL string) string {
+	ckCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := cl.Call(ckCtx, "Network.getCookies", map[string]any{"urls": []string{pageURL}})
+	if err != nil {
+		return ""
+	}
+	var wrap struct {
+		Cookies []cachedCookie `json:"cookies"`
+	}
+	if json.Unmarshal(raw, &wrap) != nil || len(wrap.Cookies) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(wrap.Cookies)
+	if err != nil {
+		return ""
+	}
+	p := filepath.Join(outDir, name+".cookies.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
 		return ""
 	}
 	return p

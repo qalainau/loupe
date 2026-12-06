@@ -130,6 +130,7 @@ type ShotResult struct {
 	DurationMs     int64       `json:"duration_ms"`
 	ImagePath      string      `json:"image_path"`
 	SnapshotPath   string      `json:"snapshot_path,omitempty"`
+	CookiesPath    string      `json:"cookies_path,omitempty"`
 	img            image.Image `json:"-"`
 }
 
@@ -1135,6 +1136,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	if opts.Snapshots || status != "PASS" {
 		snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, spec.Name)
 	}
+	cookiesPath := saveShotCookies(ctx, cl, opts.OutDir, spec.Name, spec.URL)
 
 	return ShotResult{
 		Spec:           spec,
@@ -1149,6 +1151,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		DurationMs:     time.Since(started).Milliseconds(),
 		ImagePath:      imgPath,
 		SnapshotPath:   snapPath,
+		CookiesPath:    cookiesPath,
 		img:            decoded,
 	}, nil
 }
