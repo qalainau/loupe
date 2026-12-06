@@ -19,9 +19,17 @@ import (
 
 // Browser manages a headless Chrome/Chromium instance speaking CDP.
 type Browser struct {
-	cmd     *exec.Cmd
-	port    int
-	userDir string
+	cmd       *exec.Cmd
+	port      int
+	userDir   string
+	captureMu sync.Mutex
+}
+
+// LockCapture serializes bringToFront + captureScreenshot across parallel tabs
+// to prevent Chromium compositor tiling artifacts in headless mode.
+func (b *Browser) LockCapture() func() {
+	b.captureMu.Lock()
+	return b.captureMu.Unlock
 }
 
 // Target represents a single browser tab exposed by CDP.

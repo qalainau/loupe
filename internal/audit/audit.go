@@ -257,7 +257,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				}
 				shots = append(shots, idxRes)
 
-				specs = append(specs, ShotSpec{Name: slug + "-create", URL: idxURL + "/create", Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+				if hasCreateLink(baseURL, slug, idxRes.Audit.RowLinks) {
+					specs = append(specs, ShotSpec{Name: slug + "-create", URL: idxURL + "/create", Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+				}
 				viewURL, editURL := DiscoverRecordURLs(baseURL, slug, idxRes.Audit.RowLinks)
 				if viewURL != "" {
 					specs = append(specs, ShotSpec{Name: slug + "-view", URL: viewURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
@@ -725,8 +727,15 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		pageExceptions []string
 		httpFailures   []string
 		serverTiming   string
+		inflight       = make(map[string]struct{})
 		loadFired      = make(chan struct{}, 1)
 	)
+	inflightCount := func() int {
+		evMu.Lock()
+		n := len(inflight)
+		evMu.Unlock()
+		return n
+	}
 	stopEv := make(chan struct{})
 	go func() {
 		for {
@@ -739,6 +748,28 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 					select {
 					case loadFired <- struct{}{}:
 					default:
+					}
+				case "Network.requestWillBeSent":
+					var p struct {
+						RequestID string `json:"requestId"`
+						Type      string `json:"type"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						// Exclude long-lived streams (SSE / WebSocket) from network-idle tracking.
+						if p.Type != "EventSource" && p.Type != "WebSocket" {
+							evMu.Lock()
+							inflight[p.RequestID] = struct{}{}
+							evMu.Unlock()
+						}
+					}
+				case "Network.loadingFinished", "Network.loadingFailed":
+					var p struct {
+						RequestID string `json:"requestId"`
+					}
+					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						evMu.Lock()
+						delete(inflight, p.RequestID)
+						evMu.Unlock()
 					}
 				case "Runtime.consoleAPICalled":
 					var p struct {
@@ -781,8 +812,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 					}
 				case "Network.responseReceived":
 					var p struct {
-						Type     string `json:"type"`
-						Response struct {
+						RequestID string `json:"requestId"`
+						Type      string `json:"type"`
+						Response  struct {
 							URL     string            `json:"url"`
 							Status  int               `json:"status"`
 							Headers map[string]string `json:"headers"`
@@ -794,13 +826,17 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
 							evMu.Unlock()
 						}
-						if p.Type == "Document" {
-							for hk, hv := range p.Response.Headers {
-								if strings.EqualFold(hk, "server-timing") && hv != "" {
-									evMu.Lock()
-									serverTiming = hv
-									evMu.Unlock()
-								}
+						// Remove SSE / streaming responses from inflight immediately once headers arrive.
+						for hk, hv := range p.Response.Headers {
+							if strings.EqualFold(hk, "content-type") && strings.Contains(strings.ToLower(hv), "text/event-stream") {
+								evMu.Lock()
+								delete(inflight, p.RequestID)
+								evMu.Unlock()
+							}
+							if p.Type == "Document" && strings.EqualFold(hk, "server-timing") && hv != "" {
+								evMu.Lock()
+								serverTiming = hv
+								evMu.Unlock()
 							}
 						}
 					}
@@ -832,8 +868,13 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		})
 	}
 
-	// Smart stability wait (replaces blind fixed sleep)
+	// Smart stability wait: network-idle (excluding SSE/WS) + DOM quiet + 2 rAF
+	waitNetworkIdle(ctx, inflightCount, 120, 4000)
 	waitStable(ctx, cl, 45, 2500)
+	if inflightCount() > 0 {
+		waitNetworkIdle(ctx, inflightCount, 100, 3000)
+		waitStable(ctx, cl, 40, 1000)
+	}
 	if spec.WaitMs > 0 {
 		time.Sleep(time.Duration(spec.WaitMs) * time.Millisecond)
 	}
@@ -879,7 +920,14 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	var audit DOMAudit
 	_ = json.Unmarshal([]byte(evalWrap.Result.Value), &audit)
 
-	shotRaw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
+	// Serialize bringToFront + captureScreenshot with a bounded per-shot timeout
+	// to avoid Chromium headless compositor tiling glitches without risking deadlocks.
+	unlock := browser.LockCapture()
+	capCtx, capCancel := context.WithTimeout(ctx, 8*time.Second)
+	_, _ = cl.Call(capCtx, "Page.bringToFront", nil)
+	shotRaw, err := cl.Call(capCtx, "Page.captureScreenshot", map[string]any{"format": "png"})
+	capCancel()
+	unlock()
 	if err != nil {
 		return ShotResult{}, err
 	}
@@ -990,6 +1038,49 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		ImagePath:      imgPath,
 		img:            decoded,
 	}, nil
+}
+
+func waitNetworkIdle(ctx context.Context, inflightCount func() int, quietMs, maxWaitMs int) {
+	deadline := time.Now().Add(time.Duration(maxWaitMs) * time.Millisecond)
+	quiet := time.Duration(quietMs) * time.Millisecond
+	var zeroSince time.Time
+	for time.Now().Before(deadline) {
+		if inflightCount() == 0 {
+			if zeroSince.IsZero() {
+				zeroSince = time.Now()
+			} else if time.Since(zeroSince) >= quiet {
+				return
+			}
+		} else {
+			zeroSince = time.Time{}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+func hasCreateLink(baseURL, slug string, links []string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	target := strings.TrimRight(u.Path, "/") + "/" + slug + "/create"
+	for _, href := range links {
+		p := href
+		if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+			if pu, err := url.Parse(p); err == nil {
+				p = pu.Path
+			}
+		}
+		p = strings.Split(p, "?")[0]
+		if strings.TrimRight(p, "/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 func missingStrings(expected, actual []string) []string {
