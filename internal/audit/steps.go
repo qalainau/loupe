@@ -240,26 +240,122 @@ func runSteps(
 				return '';
 			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), want))
 
+		case "dblclick":
+			pt, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
+			if pErr != nil {
+				err = fmt.Errorf("dblclick target %s: %w", stepTargetSummary(st), pErr)
+			} else if err = dispatchDblClick(ctx, cl, pt); err == nil {
+				time.Sleep(30 * time.Millisecond)
+				settle()
+			}
+
+		case "drag":
+			from, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
+			if pErr != nil {
+				err = fmt.Errorf("drag source %s: %w", stepTargetSummary(st), pErr)
+			} else {
+				var to point
+				if st.ToSelector != "" {
+					to, err = elementCenter(ctx, cl, st.ToSelector, "", "")
+				} else {
+					to = point{X: from.X + float64(st.DX), Y: from.Y + float64(st.DY)}
+				}
+				if err == nil {
+					if err = dispatchDrag(ctx, cl, from, to, 10); err == nil {
+						time.Sleep(35 * time.Millisecond)
+						settle()
+					}
+				}
+			}
+
+		case "wheel":
+			pt := point{X: 720, Y: 450}
+			if st.Selector != "" || st.Label != "" || st.Text != "" {
+				if c, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text); pErr == nil {
+					pt = c
+				}
+			}
+			if err = dispatchWheel(ctx, cl, pt, st.DX, st.DY); err == nil {
+				waitStable(ctx, cl, 35, 600)
+			}
+
+		case "type":
+			if st.Selector != "" || st.Label != "" || st.Text != "" {
+				err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+					%s
+					const el = findEl(%s, %s, %s);
+					if (!el) return 'type target not found: ' + %s;
+					el.focus();
+					return '';
+				})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st))))
+			}
+			if err == nil {
+				_, err = cl.Call(ctx, "Input.insertText", map[string]any{"text": st.Value})
+			}
+
 		case "press":
 			key := st.Value
 			if key == "" {
 				key = "Enter"
 			}
-			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				const el = document.activeElement || document.body;
-				const init = { key: %s, bubbles: true, cancelable: true };
-				el.dispatchEvent(new KeyboardEvent('keydown', init));
-				el.dispatchEvent(new KeyboardEvent('keyup', init));
-				if (%s === 'Enter' && el.form) {
-					if (el.form.requestSubmit) el.form.requestSubmit();
-					else el.form.submit();
-				}
-				return '';
-			})()`, jsStr(key), jsStr(key)))
-			if err == nil {
-				time.Sleep(40 * time.Millisecond)
+			if err = dispatchKeyCombo(ctx, cl, key); err == nil {
+				time.Sleep(35 * time.Millisecond)
 				settle()
 			}
+
+		case "eval":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => { %s; return ''; })()`, st.Value))
+
+		case "assert_eval":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				const ok = Boolean((%s));
+				return ok ? '' : ('assert_eval failed: ' + %s);
+			})()`, st.Value, jsStr(st.Value)))
+
+		case "wait_fn":
+			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
+				const deadline = Date.now() + 4000;
+				const check = () => {
+					try {
+						if (Boolean((%s))) return resolve('');
+					} catch (_) {}
+					if (Date.now() > deadline) return resolve('timed out waiting for fn: ' + %s);
+					setTimeout(check, 35);
+				};
+				check();
+			})`, st.Value, jsStr(st.Value)))
+
+		case "stays":
+			dur := st.DurationMs
+			if dur <= 0 {
+				dur = 500
+			}
+			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
+				const end = Date.now() + %d;
+				const check = () => {
+					try {
+						if (!Boolean((%s))) return resolve('condition broke during stays: ' + %s);
+					} catch (e) {
+						return resolve('stays error: ' + String(e));
+					}
+					if (Date.now() >= end) return resolve('');
+					setTimeout(check, 40);
+				};
+				check();
+			})`, dur, st.Value, jsStr(st.Value)))
+
+		case "assert_invalid", "assert_valid":
+			wantValid := st.Action == "assert_valid"
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				%s
+				const el = findEl(%s, %s, %s);
+				if (!el || typeof el.checkValidity !== 'function') return 'validatable field not found: ' + %s;
+				const valid = el.checkValidity() && el.getAttribute('aria-invalid') !== 'true';
+				if (valid !== %t) {
+					return 'expected valid=' + %t + ', got valid=' + valid + ' (msg: ' + (el.validationMessage || '') + ')';
+				}
+				return '';
+			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), wantValid, wantValid))
 
 		case "scroll":
 			target := st.Value

@@ -165,3 +165,75 @@ func TestFullCRUDFormFlow(t *testing.T) {
 	}
 	t.Logf("Full Create -> List -> Edit -> Update -> Persist Check -> Delete (22 steps) completed in %dms", rep.TotalDurationMs)
 }
+
+// TestDragDropKeyboardValidationAndStays verifies WarpUI-grade primitives in real Chrome:
+// real CDP pointer drag, Meta+K shortcut, HTML5 validation, and stays() stability assertion.
+func TestDragDropKeyboardValidationAndStays(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/board", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><html><head><title>WarpUI Probe</title></head><body style="margin:0;padding:24px;font-family:sans-serif">
+			<h1>Scheduler &amp; Validation Probe</h1>
+			<div id="track" style="position:relative;width:600px;height:80px;border:1px solid #94a3b8;margin-bottom:16px">
+				<div id="bar" style="position:absolute;left:40px;top:20px;width:120px;height:40px;background:#0ea5e9;color:#fff;line-height:40px;text-align:center;cursor:grab">Task A</div>
+			</div>
+			<div id="pos">left:40</div>
+			<div id="palette" style="display:none;padding:8px;border:1px solid #333">Command Palette Open</div>
+			<form id="f" onsubmit="return false">
+				<label for="email">Email</label>
+				<input id="email" type="email" required />
+				<button type="submit">Validate</button>
+			</form>
+			<script>
+				const bar = document.getElementById('bar');
+				const pos = document.getElementById('pos');
+				let dragging = false, startX = 0, origLeft = 40;
+				bar.addEventListener('mousedown', (e) => { dragging = true; startX = e.clientX; origLeft = parseInt(bar.style.left, 10); });
+				window.addEventListener('mousemove', (e) => {
+					if (!dragging) return;
+					const next = Math.max(0, origLeft + (e.clientX - startX));
+					bar.style.left = next + 'px';
+					pos.textContent = 'left:' + Math.round(next);
+				});
+				window.addEventListener('mouseup', () => { dragging = false; });
+				window.addEventListener('keydown', (e) => {
+					if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+						e.preventDefault();
+						document.getElementById('palette').style.display = 'block';
+					}
+					if (e.key === 'Escape') {
+						document.getElementById('palette').style.display = 'none';
+					}
+				});
+			</script>
+		</body></html>`)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	rep := Flow(t, srv.URL+"/board").
+		Named("warpui-primitives").
+		// 1. Real CDP mouse drag (+160px right)
+		DragBy("#bar", 160, 0).
+		AssertText("left:200").
+		Stays(`parseInt(document.getElementById('bar').style.left, 10) === 200`, 300).
+		// 2. Real CDP Meta+K shortcut & Escape close
+		Press("Meta+K").
+		WaitText("Command Palette Open").
+		Press("Escape").
+		AssertEval(`document.getElementById('palette').style.display === 'none'`).
+		// 3. HTML5 validation check (empty -> invalid, bad email -> invalid, valid email -> valid)
+		AssertInvalid("Email").
+		Fill("Email", "not-an-email").
+		AssertInvalid("Email").
+		Fill("Email", "ok@example.com").
+		AssertValid("Email").
+		Snap("verified").
+		Run()
+
+	if rep.Summary.Pass != 1 {
+		t.Fatalf("expected PASS, got %+v", rep.Summary)
+	}
+	t.Logf("WarpUI-grade D&D + Meta+K + stays + validation completed in %dms", rep.TotalDurationMs)
+}

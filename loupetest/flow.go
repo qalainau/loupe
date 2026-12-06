@@ -93,6 +93,71 @@ func (f *FlowBuilder) ClickSelector(selector string) *FlowBuilder {
 	return f
 }
 
+func (f *FlowBuilder) DblClick(selector string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "dblclick", Selector: selector})
+	return f
+}
+
+// Drag drags sourceSelector onto targetSelector using real CDP mouse events.
+func (f *FlowBuilder) Drag(sourceSelector, targetSelector string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "drag", Selector: sourceSelector, ToSelector: targetSelector})
+	return f
+}
+
+// DragBy drags sourceSelector by (dx, dy) pixels using real CDP mouse events (e.g. scheduler bars, canvas nodes, resize handles).
+func (f *FlowBuilder) DragBy(sourceSelector string, dx, dy int) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "drag", Selector: sourceSelector, DX: dx, DY: dy})
+	return f
+}
+
+func (f *FlowBuilder) Wheel(selector string, dx, dy int) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "wheel", Selector: selector, DX: dx, DY: dy})
+	return f
+}
+
+// Type inserts real text via CDP Input.insertText into the focused or matched element.
+func (f *FlowBuilder) Type(label, text string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "type", Label: label, Value: text})
+	return f
+}
+
+// Press sends a real CDP key combo (e.g. "Enter", "Escape", "Meta+K", "Control+Enter", "ArrowDown").
+func (f *FlowBuilder) Press(combo string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "press", Value: combo})
+	return f
+}
+
+func (f *FlowBuilder) Eval(js string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "eval", Value: js})
+	return f
+}
+
+func (f *FlowBuilder) AssertEval(jsExpr string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "assert_eval", Value: jsExpr})
+	return f
+}
+
+func (f *FlowBuilder) WaitFn(jsExpr string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "wait_fn", Value: jsExpr})
+	return f
+}
+
+// Stays verifies jsExpr remains truthy for the entire durationMs (e.g. no scroll loop / jitter).
+func (f *FlowBuilder) Stays(jsExpr string, durationMs int) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "stays", Value: jsExpr, DurationMs: durationMs})
+	return f
+}
+
+func (f *FlowBuilder) AssertInvalid(label string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "assert_invalid", Label: label})
+	return f
+}
+
+func (f *FlowBuilder) AssertValid(label string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "assert_valid", Label: label})
+	return f
+}
+
 // Submit clicks the form's submit button and waits for navigation/network idle.
 func (f *FlowBuilder) Submit() *FlowBuilder {
 	f.steps = append(f.steps, manifest.Step{Action: "submit"})

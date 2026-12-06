@@ -36,12 +36,16 @@ type Route struct {
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
-	Action   string `yaml:"action" json:"action"`                         // goto, click, fill, select, check, uncheck, submit, press, scroll, wait_text, wait_selector, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_no_overflow, snap
-	Selector string `yaml:"selector,omitempty" json:"selector,omitempty"` // CSS selector
-	Label    string `yaml:"label,omitempty" json:"label,omitempty"`       // Form field label / aria-label / placeholder / name
-	Text     string `yaml:"text,omitempty" json:"text,omitempty"`         // Button/link visible text
-	Value    string `yaml:"value,omitempty" json:"value,omitempty"`       // Input value, expected text, URL substring, key name, or scroll target
-	Name     string `yaml:"name,omitempty" json:"name,omitempty"`         // Optional snapshot name for "snap"
+	Action     string `yaml:"action" json:"action"`                             // goto, click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, snap
+	Selector   string `yaml:"selector,omitempty" json:"selector,omitempty"`     // CSS selector (source for drag)
+	ToSelector string `yaml:"to_selector,omitempty" json:"to_selector,omitempty"` // Target CSS selector for drag
+	Label      string `yaml:"label,omitempty" json:"label,omitempty"`           // Form field label / aria-label / placeholder / name
+	Text       string `yaml:"text,omitempty" json:"text,omitempty"`             // Button/link visible text
+	Value      string `yaml:"value,omitempty" json:"value,omitempty"`           // Input value, JS expr, expected text, URL substring, key combo, or scroll target
+	Name       string `yaml:"name,omitempty" json:"name,omitempty"`             // Optional snapshot name for "snap"
+	DX         int    `yaml:"dx,omitempty" json:"dx,omitempty"`                 // Horizontal delta for drag/wheel
+	DY         int    `yaml:"dy,omitempty" json:"dy,omitempty"`                 // Vertical delta for drag/wheel
+	DurationMs int    `yaml:"duration_ms,omitempty" json:"duration_ms,omitempty"` // Duration for stays (default 500ms)
 }
 
 // Persona defines an authentication identity (headers/cookies) for role-based visual sweeps.
