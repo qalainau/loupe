@@ -23,6 +23,27 @@ loupe diff --base .loupe/before --cur .loupe/after
 loupe mcp
 ```
 
+## Go Test Integration (`loupetest`)
+
+```go
+func TestAdminVisuals(t *testing.T) {
+    loupetest.Check(t, srv.URL+"/admin", loupetest.Options{
+        Dark:           true,
+        Mobile:         true,
+        SkipIfNoChrome: true,
+    })
+}
+```
+
+## Framework Manifest Protocol (`/_loupe/manifest.json`)
+
+When a framework adapter (such as Asaka's `panel.WithLoupe(...)`) serves `GET {prefix}/_loupe/manifest.json`, Loupe automatically switches to manifest mode and verifies:
+
+- Expected Inertia component names per route
+- Expected resource columns & form fields
+- Multi-persona (role) sweeps via headers/cookies
+- HTTP `Server-Timing` telemetry alongside screenshots
+
 ## What Loupe Checks
 
 - Uncaught JavaScript exceptions & console errors
