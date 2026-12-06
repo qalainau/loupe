@@ -1,0 +1,5 @@
+.loupe/
+*.png
+!docs/*.png
+loupe
+.DS_Store

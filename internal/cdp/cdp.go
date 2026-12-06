@@ -1,0 +1,278 @@
+package cdp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/net/websocket"
+)
+
+// Browser manages a headless Chrome/Chromium instance speaking CDP.
+type Browser struct {
+	cmd     *exec.Cmd
+	port    int
+	userDir string
+}
+
+// Target represents a single browser tab exposed by CDP.
+type Target struct {
+	ID                   string `json:"id"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+}
+
+// Message is a raw CDP JSON-RPC frame (response or event).
+type Message struct {
+	ID     int64           `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// FindChrome locates a local Chrome/Chromium executable.
+func FindChrome() (string, error) {
+	if envBin := os.Getenv("LOUPE_CHROME"); envBin != "" {
+		if _, err := os.Stat(envBin); err == nil {
+			return envBin, nil
+		}
+		return "", fmt.Errorf("LOUPE_CHROME %q not found", envBin)
+	}
+	candidates := []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New("Chrome/Chromium binary not found (set LOUPE_CHROME to override)")
+}
+
+func freePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// Launch starts a headless Chrome instance and waits until its CDP endpoint responds.
+func Launch(ctx context.Context, bin string) (*Browser, error) {
+	if bin == "" {
+		var err error
+		bin, err = FindChrome()
+		if err != nil {
+			return nil, err
+		}
+	}
+	port, err := freePort()
+	if err != nil {
+		return nil, err
+	}
+	userDir, err := os.MkdirTemp("", "loupe-chrome-*")
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, bin,
+		"--headless=new",
+		fmt.Sprintf("--remote-debugging-port=%d", port),
+		"--remote-allow-origins=*",
+		"--user-data-dir="+userDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-gpu",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--metrics-recording-only",
+		"--hide-scrollbars",
+		"about:blank",
+	)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(userDir)
+		return nil, err
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(versionURL)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return &Browser{cmd: cmd, port: port, userDir: userDir}, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			_ = cmd.Process.Kill()
+			_ = os.RemoveAll(userDir)
+			return nil, ctx.Err()
+		case <-time.After(75 * time.Millisecond):
+		}
+	}
+	_ = cmd.Process.Kill()
+	_ = os.RemoveAll(userDir)
+	return nil, errors.New("timed out waiting for Chrome DevTools Protocol")
+}
+
+// Close kills Chrome and removes its temporary profile directory.
+func (b *Browser) Close() {
+	if b == nil {
+		return
+	}
+	if b.cmd != nil && b.cmd.Process != nil {
+		_ = b.cmd.Process.Kill()
+		_, _ = b.cmd.Process.Wait()
+	}
+	if b.userDir != "" {
+		_ = os.RemoveAll(b.userDir)
+	}
+}
+
+// NewTab opens a blank browser tab and returns its CDP target metadata.
+func (b *Browser) NewTab() (Target, error) {
+	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://127.0.0.1:%d/json/new?about:blank", b.port), nil)
+	if err != nil {
+		return Target{}, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return Target{}, err
+	}
+	defer resp.Body.Close()
+	var t Target
+	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
+		return Target{}, err
+	}
+	return t, nil
+}
+
+// CloseTab closes a tab by target ID.
+func (b *Browser) CloseTab(id string) {
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/json/close/%s", b.port, id), nil)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+// Client is a lightweight CDP WebSocket session for a single tab.
+type Client struct {
+	ws        *websocket.Conn
+	nextID    atomic.Int64
+	mu        sync.Mutex
+	pending   map[int64]chan Message
+	Events    chan Message
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+// Dial connects to a tab's WebSocketDebuggerURL.
+func Dial(wsURL string) (*Client, error) {
+	cfg, err := websocket.NewConfig(wsURL, "http://127.0.0.1/")
+	if err != nil {
+		return nil, err
+	}
+	ws, err := websocket.DialConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ws.MaxPayloadBytes = 64 * 1024 * 1024
+	cl := &Client{
+		ws:      ws,
+		pending: make(map[int64]chan Message),
+		Events:  make(chan Message, 512),
+		done:    make(chan struct{}),
+	}
+	go cl.readLoop()
+	return cl, nil
+}
+
+func (c *Client) readLoop() {
+	defer c.Close()
+	for {
+		var raw string
+		if err := websocket.Message.Receive(c.ws, &raw); err != nil {
+			return
+		}
+		var m Message
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			continue
+		}
+		if m.ID != 0 {
+			c.mu.Lock()
+			ch := c.pending[m.ID]
+			delete(c.pending, m.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- m
+			}
+		} else if m.Method != "" {
+			select {
+			case c.Events <- m:
+			default:
+			}
+		}
+	}
+}
+
+// Close shuts down the WebSocket connection.
+func (c *Client) Close() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.ws.Close()
+	})
+}
+
+// Call sends a CDP command and waits for its response.
+func (c *Client) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	id := c.nextID.Add(1)
+	ch := make(chan Message, 1)
+	c.mu.Lock()
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	req := map[string]any{"id": id, "method": method}
+	if params != nil {
+		req["params"] = params
+	}
+	b, _ := json.Marshal(req)
+	if err := websocket.Message.Send(c.ws, string(b)); err != nil {
+		return nil, err
+	}
+
+	select {
+	case m := <-ch:
+		if m.Error != nil {
+			return nil, fmt.Errorf("CDP %s: %s", method, m.Error.Message)
+		}
+		return m.Result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.done:
+		return nil, errors.New("CDP connection closed")
+	}
+}
