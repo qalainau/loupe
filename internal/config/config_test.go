@@ -19,6 +19,16 @@ dark: false
 mobile: true
 headers:
   X-Test: "1"
+routes:
+  - name: orders-create
+    path: /admin/orders/create
+    expect_component: Admin/ResourceCreate
+    steps:
+      - action: assert_no_overflow
+      - action: click
+        selector: 'button[type="submit"]'
+      - action: snap
+        name: validation
 `
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -41,5 +51,8 @@ headers:
 	}
 	if opts.Headers["X-Test"] != "1" {
 		t.Fatalf("expected header X-Test=1, got %+v", opts.Headers)
+	}
+	if len(opts.RouteSpecs) != 1 || opts.RouteSpecs[0].Name != "orders-create" || len(opts.RouteSpecs[0].Steps) != 3 {
+		t.Fatalf("expected 1 route spec with 3 steps, got %+v", opts.RouteSpecs)
 	}
 }

@@ -29,6 +29,7 @@ type Options struct {
 	Cmd         string            `json:"cmd,omitempty"`
 	ManifestURL string            `json:"manifest_url,omitempty"`
 	Routes      []string          `json:"routes,omitempty"`
+	RouteSpecs  []manifest.Route  `json:"route_specs,omitempty"`
 	Resource    string            `json:"resource,omitempty"`
 	All         bool              `json:"all,omitempty"`
 	Persona     string            `json:"persona,omitempty"`
@@ -191,7 +192,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		specs     []ShotSpec
 	)
 
-	if len(opts.Routes) > 0 {
+	if len(opts.RouteSpecs) > 0 {
+		mode = "config"
+		specs = buildSpecsFromManifest(baseURL, &manifest.Manifest{
+			Version: "1",
+			Routes:  opts.RouteSpecs,
+		}, opts)
+	} else if len(opts.Routes) > 0 {
 		mode = "explicit"
 		for _, r := range opts.Routes {
 			fullURL := resolveRouteURL(baseURL, r)

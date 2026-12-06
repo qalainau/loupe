@@ -150,11 +150,25 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 			opts.Cookies = append(opts.Cookies, audit.CookieSpec{Name: ck.Name, Value: ck.Value})
 		}
 	}
-	if !setFlags["routes"] && len(f.Routes) > 0 && len(opts.Routes) == 0 {
+	if !setFlags["routes"] && len(f.Routes) > 0 && len(opts.Routes) == 0 && len(opts.RouteSpecs) == 0 {
 		for _, r := range f.Routes {
-			if r.Path != "" {
-				opts.Routes = append(opts.Routes, r.Path)
+			if r.Path == "" {
+				continue
 			}
+			name := r.Name
+			if name == "" {
+				name = strings.Trim(r.Path, "/")
+				if name == "" {
+					name = "home"
+				}
+				name = strings.NewReplacer("/", "-", "?", "-", "=", "-").Replace(name)
+			}
+			opts.RouteSpecs = append(opts.RouteSpecs, manifest.Route{
+				Name:            name,
+				Path:            r.Path,
+				ExpectComponent: r.ExpectComponent,
+				Steps:           r.Steps,
+			})
 		}
 	}
 }
