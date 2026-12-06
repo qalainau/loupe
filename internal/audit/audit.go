@@ -66,6 +66,7 @@ type ShotSpec struct {
 	ExpectComponent string            `json:"expect_component,omitempty"`
 	ExpectColumns   []string          `json:"expect_columns,omitempty"`
 	ExpectFields    []string          `json:"expect_fields,omitempty"`
+	Steps           []manifest.Step   `json:"steps,omitempty"`
 	ExtraHeaders    map[string]string `json:"-"`
 	ExtraCookies    []CookieSpec      `json:"-"`
 }
@@ -97,8 +98,9 @@ type ShotResult struct {
 	ConsoleErrors  []string    `json:"console_errors,omitempty"`
 	PageExceptions []string    `json:"page_exceptions,omitempty"`
 	HTTPFailures   []string    `json:"http_failures,omitempty"`
-	ServerTiming   string      `json:"server_timing,omitempty"`
-	Audit          DOMAudit    `json:"audit"`
+	ServerTiming   string       `json:"server_timing,omitempty"`
+	Steps          []StepResult `json:"steps,omitempty"`
+	Audit          DOMAudit     `json:"audit"`
 	DurationMs     int64       `json:"duration_ms"`
 	ImagePath      string      `json:"image_path"`
 	img            image.Image `json:"-"`
@@ -143,10 +145,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, fmt.Errorf("url is required")
 	}
 	if opts.Concurrency <= 0 {
-		opts.Concurrency = 4
-	}
-	if opts.WaitMs <= 0 {
-		opts.WaitMs = 600
+		opts.Concurrency = 8
 	}
 	if opts.TimeoutSec <= 0 {
 		opts.TimeoutSec = 60
@@ -407,17 +406,19 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 				ExpectComponent: r.ExpectComponent,
 				ExpectColumns:   r.ExpectColumns,
 				ExpectFields:    r.ExpectFields,
+				Steps:           r.Steps,
 				ExtraHeaders:    p.Headers,
 				ExtraCookies:    pCookies,
 			}
 			specs = append(specs, baseSpec)
 
-			// Add dark / mobile / rtl variants for dashboard & resource index pages
+			// Add dark / mobile / rtl variants for dashboard & resource index pages (without repeating mutating steps)
 			isKeyScreen := i == 0 || r.Kind == "dashboard" || r.Kind == "resource_index"
 			if isKeyScreen && opts.Dark {
 				d := baseSpec
 				d.Name = baseName + "-dark"
 				d.Dark = true
+				d.Steps = nil
 				specs = append(specs, d)
 			}
 			if isKeyScreen && opts.Mobile {
@@ -426,12 +427,14 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 				mob.Width = 390
 				mob.Height = 844
 				mob.Mobile = true
+				mob.Steps = nil
 				specs = append(specs, mob)
 			}
 			if isKeyScreen && (opts.RTL || m.RTLSupported) && opts.RTL {
 				rtl := baseSpec
 				rtl.Name = baseName + "-rtl"
 				rtl.RTL = true
+				rtl.Steps = nil
 				specs = append(specs, rtl)
 			}
 		}
@@ -822,11 +825,36 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		})
 	}
 
-	wait := time.Duration(spec.WaitMs) * time.Millisecond
-	if wait <= 0 {
-		wait = 600 * time.Millisecond
+	// Smart stability wait (replaces blind fixed sleep)
+	waitStable(ctx, cl, 45, 2500)
+	if spec.WaitMs > 0 {
+		time.Sleep(time.Duration(spec.WaitMs) * time.Millisecond)
 	}
-	time.Sleep(wait)
+
+	// Execute optional interaction/assertion steps
+	var stepResults []StepResult
+	var stepFailures []string
+	if len(spec.Steps) > 0 {
+		snapFn := func(snapName string) (string, error) {
+			raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
+			if err != nil {
+				return "", err
+			}
+			var sw struct {
+				Data string `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &sw); err != nil {
+				return "", err
+			}
+			b, err := base64.StdEncoding.DecodeString(sw.Data)
+			if err != nil {
+				return "", err
+			}
+			p := filepath.Join(opts.OutDir, spec.Name+"-"+snapName+".png")
+			return p, os.WriteFile(p, b, 0o644)
+		}
+		stepResults, stepFailures = runSteps(ctx, cl, spec.Steps, snapFn)
+	}
 
 	evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
 		"expression":    auditJS,
@@ -874,6 +902,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 
 	status := "PASS"
 	var issues []string
+	if len(stepFailures) > 0 {
+		status = "FAIL"
+		issues = append(issues, stepFailures...)
+	}
 	if len(pExcs) > 0 {
 		status = "FAIL"
 		issues = append(issues, fmt.Sprintf("%d uncaught JS exception(s)", len(pExcs)))
@@ -945,6 +977,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		PageExceptions: pExcs,
 		HTTPFailures:   hFails,
 		ServerTiming:   st,
+		Steps:          stepResults,
 		Audit:          audit,
 		DurationMs:     time.Since(started).Milliseconds(),
 		ImagePath:      imgPath,

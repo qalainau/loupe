@@ -31,6 +31,15 @@ type Route struct {
 	ExpectColumns   []string `json:"expect_columns,omitempty"`
 	ExpectFields    []string `json:"expect_fields,omitempty"`
 	ExpectStatus    int      `json:"expect_status,omitempty"`
+	Steps           []Step   `json:"steps,omitempty"`
+}
+
+// Step defines a lightweight browser interaction or assertion executed over CDP.
+type Step struct {
+	Action   string `json:"action"`             // click, fill, select, scroll, wait_text, wait_selector, assert_text, assert_selector, assert_no_overflow, snap
+	Selector string `json:"selector,omitempty"` // CSS selector
+	Value    string `json:"value,omitempty"`    // text/value/scroll target
+	Name     string `json:"name,omitempty"`     // optional snapshot name for "snap"
 }
 
 // Persona defines an authentication identity (headers/cookies) for role-based visual sweeps.
