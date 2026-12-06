@@ -25,11 +25,44 @@ type indexedSpec struct {
 }
 
 type shotGroup struct {
-	url          string
-	persona      string
-	extraHeaders map[string]string
-	extraCookies []CookieSpec
-	items        []indexedSpec
+	url              string
+	persona          string
+	browserContextID string
+	extraHeaders     map[string]string
+	extraCookies     []CookieSpec
+	items            []indexedSpec
+}
+
+func expandSpecsForPersonas(baseSpecs []ShotSpec, personas []PersonaConfig, contexts map[string]string) []ShotSpec {
+	var out []ShotSpec
+	for _, p := range personas {
+		bcID := contexts[p.Name]
+		for _, sp := range baseSpecs {
+			if sp.Persona != "" && sp.Persona != p.Name {
+				continue
+			}
+			cp := sp
+			cp.Persona = p.Name
+			cp.BrowserContextID = bcID
+			if len(personas) > 1 {
+				cp.Name = p.Name + "-" + sp.Name
+			}
+			if len(p.Headers) > 0 {
+				cp.ExtraHeaders = make(map[string]string, len(sp.ExtraHeaders)+len(p.Headers))
+				for k, v := range sp.ExtraHeaders {
+					cp.ExtraHeaders[k] = v
+				}
+				for k, v := range p.Headers {
+					cp.ExtraHeaders[k] = v
+				}
+			}
+			if len(p.Cookies) > 0 {
+				cp.ExtraCookies = append(append([]CookieSpec(nil), sp.ExtraCookies...), p.Cookies...)
+			}
+			out = append(out, cp)
+		}
+	}
+	return out
 }
 
 // groupSpecs batches variants (Light/Dark/Mobile/RTL) of the same URL+Persona into one tab
@@ -42,25 +75,27 @@ func groupSpecs(specs []ShotSpec) []shotGroup {
 	for i, sp := range specs {
 		if len(sp.Steps) > 0 {
 			groups = append(groups, shotGroup{
-				url:          sp.URL,
-				persona:      sp.Persona,
-				extraHeaders: sp.ExtraHeaders,
-				extraCookies: sp.ExtraCookies,
-				items:        []indexedSpec{{idx: i, spec: sp}},
+				url:              sp.URL,
+				persona:          sp.Persona,
+				browserContextID: sp.BrowserContextID,
+				extraHeaders:     sp.ExtraHeaders,
+				extraCookies:     sp.ExtraCookies,
+				items:            []indexedSpec{{idx: i, spec: sp}},
 			})
 			continue
 		}
-		key := sp.Persona + "\x00" + sp.URL
+		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL
 		if gi, ok := keyToIdx[key]; ok {
 			groups[gi].items = append(groups[gi].items, indexedSpec{idx: i, spec: sp})
 		} else {
 			keyToIdx[key] = len(groups)
 			groups = append(groups, shotGroup{
-				url:          sp.URL,
-				persona:      sp.Persona,
-				extraHeaders: sp.ExtraHeaders,
-				extraCookies: sp.ExtraCookies,
-				items:        []indexedSpec{{idx: i, spec: sp}},
+				url:              sp.URL,
+				persona:          sp.Persona,
+				browserContextID: sp.BrowserContextID,
+				extraHeaders:     sp.ExtraHeaders,
+				extraCookies:     sp.ExtraCookies,
+				items:            []indexedSpec{{idx: i, spec: sp}},
 			})
 		}
 	}
@@ -96,7 +131,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		return out
 	}
 
-	tab, err := browser.NewTab()
+	tab, err := browser.NewTabInContext(grp.browserContextID)
 	if err != nil {
 		return failAll(err)
 	}
@@ -139,6 +174,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		httpFailures   []string
 		serverTiming   string
 		inflight       = make(map[string]struct{})
+		netIntercept   = &networkInterceptor{}
 		loadFired      = make(chan struct{}, 1)
 	)
 	inflightCount := func() int {
@@ -160,6 +196,8 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 					case loadFired <- struct{}{}:
 					default:
 					}
+				case "Fetch.requestPaused":
+					netIntercept.handlePaused(ctx, cl, ev.Params)
 				case "Network.requestWillBeSent":
 					var p struct {
 						RequestID string `json:"requestId"`
@@ -254,6 +292,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		}
 	}()
 	defer close(stopEv)
+
+	if opts.ReadOnly {
+		_ = netIntercept.enableReadOnly(ctx, cl)
+	}
 
 	loadStarted := time.Now()
 	if _, err := cl.Call(ctx, "Page.navigate", map[string]any{"url": grp.url}); err != nil {

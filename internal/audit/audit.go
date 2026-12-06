@@ -50,7 +50,20 @@ type Options struct {
 	Affected     bool              `json:"affected,omitempty"`
 	Snapshots    bool              `json:"snapshots,omitempty"`  // always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)
 	Filmstrip    bool              `json:"filmstrip,omitempty"`  // capture a thumbnail after every interaction step
+	ReadOnly     bool              `json:"read_only,omitempty"`  // production safety guard: block POST/PUT/PATCH/DELETE during capture
+	Personas     []PersonaConfig   `json:"personas,omitempty"`   // multi-role/multi-tenant isolated BrowserContexts
 	ViewerURL    string            `json:"viewer_url,omitempty"` // optional override for Loupe Pro ingest URL
+}
+
+// PersonaConfig defines an isolated role or SaaS tenant account with its own Chrome BrowserContext.
+type PersonaConfig struct {
+	Name      string            `yaml:"name" json:"name"`
+	Email     string            `yaml:"email,omitempty" json:"email,omitempty"`
+	Password  string            `yaml:"password,omitempty" json:"-"` // never serialize password into report.json
+	LoginURL  string            `yaml:"login_url,omitempty" json:"login_url,omitempty"`
+	Anonymous bool              `yaml:"anonymous,omitempty" json:"anonymous,omitempty"`
+	Headers   map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Cookies   []CookieSpec      `yaml:"cookies,omitempty" json:"cookies,omitempty"`
 }
 
 // CookieSpec defines an HTTP cookie injected into Chrome before navigation.
@@ -69,8 +82,9 @@ type ShotSpec struct {
 	RTL             bool              `json:"rtl"`
 	Mobile          bool              `json:"mobile"`
 	WaitMs          int               `json:"wait_ms"`
-	Persona         string            `json:"persona,omitempty"`
-	ExpectComponent string            `json:"expect_component,omitempty"`
+	Persona          string            `json:"persona,omitempty"`
+	BrowserContextID string            `json:"-"`
+	ExpectComponent  string            `json:"expect_component,omitempty"`
 	ExpectColumns   []string          `json:"expect_columns,omitempty"`
 	ExpectFields    []string          `json:"expect_fields,omitempty"`
 	Steps           []manifest.Step   `json:"steps,omitempty"`
@@ -190,13 +204,39 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 
 	baseURL := strings.TrimRight(opts.BaseURL, "/")
 
-	if opts.Email != "" && opts.Password != "" {
+	if opts.Email != "" && opts.Password != "" && len(opts.Personas) == 0 {
 		loginURL := opts.LoginURL
 		if loginURL == "" {
 			loginURL = baseURL + "/login"
 		}
-		if err := performFormLogin(ctx, browser, loginURL, opts.Email, opts.Password, opts.Headers, opts.Cookies); err != nil {
+		if err := performFormLoginInContext(ctx, browser, "", loginURL, opts.Email, opts.Password, opts.Headers, opts.Cookies); err != nil {
 			return nil, fmt.Errorf("form login failed: %w", err)
+		}
+	}
+
+	// Prepare isolated BrowserContexts for multi-persona / multi-tenant runs.
+	personaContexts := make(map[string]string)
+	if len(opts.Personas) > 0 {
+		for _, p := range opts.Personas {
+			bcID, err := browser.CreateContext(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("create browser context for persona %q: %w", p.Name, err)
+			}
+			personaContexts[p.Name] = bcID
+			defer browser.DisposeContext(context.Background(), bcID)
+
+			if !p.Anonymous && p.Email != "" && p.Password != "" {
+				lURL := p.LoginURL
+				if lURL == "" {
+					lURL = opts.LoginURL
+				}
+				if lURL == "" {
+					lURL = baseURL + "/login"
+				}
+				if err := performFormLoginInContext(ctx, browser, bcID, lURL, p.Email, p.Password, p.Headers, p.Cookies); err != nil {
+					return nil, fmt.Errorf("login for persona %q: %w", p.Name, err)
+				}
+			}
 		}
 	}
 
@@ -316,6 +356,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				}
 			}
 		}
+	}
+
+	if len(opts.Personas) > 0 && len(specs) > 0 {
+		specs = expandSpecsForPersonas(specs, opts.Personas, personaContexts)
 	}
 
 	if len(specs) > 0 {
@@ -557,8 +601,8 @@ func DiffDirs(baselineDir, currentDir, outDir string, thresholdPct float64) (*Di
 	return rep, nil
 }
 
-func performFormLogin(ctx context.Context, browser *cdp.Browser, loginURL, email, password string, headers map[string]string, cookies []CookieSpec) error {
-	tab, err := browser.NewTab()
+func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browserContextID, loginURL, email, password string, headers map[string]string, cookies []CookieSpec) error {
+	tab, err := browser.NewTabInContext(browserContextID)
 	if err != nil {
 		return err
 	}
@@ -769,7 +813,7 @@ const auditJS = `(() => {
 
 func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts Options) (ShotResult, error) {
 	started := time.Now()
-	tab, err := browser.NewTab()
+	tab, err := browser.NewTabInContext(spec.BrowserContextID)
 	if err != nil {
 		return ShotResult{}, err
 	}
@@ -939,6 +983,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		}
 	}()
 	defer close(stopEv)
+
+	if opts.ReadOnly {
+		_ = netIntercept.enableReadOnly(ctx, cl)
+	}
 
 	if _, err := cl.Call(ctx, "Page.navigate", map[string]any{"url": spec.URL}); err != nil {
 		return ShotResult{}, err

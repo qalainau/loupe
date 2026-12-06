@@ -16,11 +16,27 @@ type netRule struct {
 	block   bool
 }
 
-// networkInterceptor manages CDP Fetch.requestPaused rules (slow / block) for a single tab.
+// networkInterceptor manages CDP Fetch.requestPaused rules (slow / block / read-only) for a single tab.
 type networkInterceptor struct {
-	mu      sync.Mutex
-	enabled bool
-	rules   []netRule
+	mu       sync.Mutex
+	enabled  bool
+	readOnly bool
+	rules    []netRule
+}
+
+func (n *networkInterceptor) enableReadOnly(ctx context.Context, cl *cdp.Client) error {
+	n.mu.Lock()
+	n.readOnly = true
+	needEnable := !n.enabled
+	n.enabled = true
+	n.mu.Unlock()
+	if needEnable {
+		_, err := cl.Call(ctx, "Fetch.enable", map[string]any{
+			"patterns": []map[string]any{{"urlPattern": "*"}},
+		})
+		return err
+	}
+	return nil
 }
 
 func (n *networkInterceptor) addRule(ctx context.Context, cl *cdp.Client, r netRule) error {
@@ -43,6 +59,7 @@ func (n *networkInterceptor) clear(ctx context.Context, cl *cdp.Client) error {
 	n.mu.Lock()
 	wasEnabled := n.enabled
 	n.rules = nil
+	n.readOnly = false
 	n.enabled = false
 	n.mu.Unlock()
 
@@ -57,7 +74,8 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 	var p struct {
 		RequestID string `json:"requestId"`
 		Request   struct {
-			URL string `json:"url"`
+			URL    string `json:"url"`
+			Method string `json:"method"`
 		} `json:"request"`
 	}
 	if json.Unmarshal(params, &p) != nil || p.RequestID == "" {
@@ -65,8 +83,23 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 	}
 
 	n.mu.Lock()
+	readOnly := n.readOnly
 	rules := append([]netRule(nil), n.rules...)
 	n.mu.Unlock()
+
+	// Production read-only guard: block all state-mutating HTTP methods.
+	if readOnly {
+		switch strings.ToUpper(p.Request.Method) {
+		case "POST", "PUT", "PATCH", "DELETE":
+			go func() {
+				_, _ = cl.Call(ctx, "Fetch.failRequest", map[string]any{
+					"requestId":   p.RequestID,
+					"errorReason": "BlockedByClient",
+				})
+			}()
+			return
+		}
+	}
 
 	var matched *netRule
 	for i := len(rules) - 1; i >= 0; i-- {

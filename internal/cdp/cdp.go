@@ -299,22 +299,103 @@ func (b *Browser) Close() {
 	}
 }
 
-// NewTab opens a blank browser tab and returns its CDP target metadata.
+// NewTab opens a blank browser tab in the default context and returns its CDP target metadata.
 func (b *Browser) NewTab() (Target, error) {
-	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://127.0.0.1:%d/json/new?about:blank", b.port), nil)
+	return b.NewTabInContext("")
+}
+
+// CreateContext creates an isolated incognito BrowserContext inside the shared Chrome process.
+func (b *Browser) CreateContext(ctx context.Context) (string, error) {
+	cl, err := b.dialBrowser()
+	if err != nil {
+		return "", err
+	}
+	defer cl.Close()
+	raw, err := cl.Call(ctx, "Target.createBrowserContext", map[string]any{"disposeOnDetach": false})
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", err
+	}
+	return res.BrowserContextID, nil
+}
+
+// DisposeContext destroys a previously created BrowserContext and all its tabs/cookies.
+func (b *Browser) DisposeContext(ctx context.Context, browserContextID string) {
+	if browserContextID == "" {
+		return
+	}
+	cl, err := b.dialBrowser()
+	if err != nil {
+		return
+	}
+	defer cl.Close()
+	_, _ = cl.Call(ctx, "Target.disposeBrowserContext", map[string]any{"browserContextId": browserContextID})
+}
+
+// NewTabInContext opens a blank tab inside the given BrowserContext (or default if empty).
+func (b *Browser) NewTabInContext(browserContextID string) (Target, error) {
+	if browserContextID == "" {
+		req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://127.0.0.1:%d/json/new?about:blank", b.port), nil)
+		if err != nil {
+			return Target{}, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return Target{}, err
+		}
+		defer resp.Body.Close()
+		var t Target
+		if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
+			return Target{}, err
+		}
+		return t, nil
+	}
+
+	cl, err := b.dialBrowser()
 	if err != nil {
 		return Target{}, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	defer cl.Close()
+	raw, err := cl.Call(context.Background(), "Target.createTarget", map[string]any{
+		"url":              "about:blank",
+		"browserContextId": browserContextID,
+	})
 	if err != nil {
 		return Target{}, err
+	}
+	var res struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return Target{}, err
+	}
+	return Target{
+		ID:                   res.TargetID,
+		WebSocketDebuggerURL: fmt.Sprintf("ws://127.0.0.1:%d/devtools/page/%s", b.port, res.TargetID),
+	}, nil
+}
+
+func (b *Browser) dialBrowser() (*Client, error) {
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", b.port))
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
-	var t Target
-	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
-		return Target{}, err
+	var ver struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 	}
-	return t, nil
+	if err := json.NewDecoder(resp.Body).Decode(&ver); err != nil {
+		return nil, err
+	}
+	if ver.WebSocketDebuggerURL == "" {
+		return nil, errors.New("browser webSocketDebuggerUrl missing")
+	}
+	return Dial(ver.WebSocketDebuggerURL)
 }
 
 // CloseTab closes a tab by target ID.
