@@ -1,0 +1,95 @@
+package manifest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Manifest is the standard contract served by framework adapters at GET {prefix}/_loupe/manifest.json.
+type Manifest struct {
+	Version      string    `json:"version"`
+	Framework    string    `json:"framework"`
+	Panel        string    `json:"panel,omitempty"`
+	Prefix       string    `json:"prefix,omitempty"`
+	Locales      []string  `json:"locales,omitempty"`
+	RTLSupported bool      `json:"rtl_supported,omitempty"`
+	Routes       []Route   `json:"routes"`
+	Personas     []Persona `json:"personas,omitempty"`
+}
+
+// Route describes one testable page and its expected UI contract.
+type Route struct {
+	Name            string   `json:"name"`
+	Path            string   `json:"path"`
+	Kind            string   `json:"kind,omitempty"`     // dashboard, resource_index, resource_create, resource_view, resource_edit, page, system
+	Resource        string   `json:"resource,omitempty"` // optional resource slug
+	ExpectComponent string   `json:"expect_component,omitempty"`
+	ExpectColumns   []string `json:"expect_columns,omitempty"`
+	ExpectFields    []string `json:"expect_fields,omitempty"`
+	ExpectStatus    int      `json:"expect_status,omitempty"`
+}
+
+// Persona defines an authentication identity (headers/cookies) for role-based visual sweeps.
+type Persona struct {
+	Name    string            `json:"name"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Cookies []Cookie          `json:"cookies,omitempty"`
+}
+
+// Cookie is a name/value pair injected before navigation.
+type Cookie struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Fetch tries GET {baseURL}/_loupe/manifest.json (or explicit manifestURL).
+// Returns (nil, nil) if the server does not expose a Loupe manifest (404 / non-JSON).
+func Fetch(ctx context.Context, baseURL, manifestURL string, headers map[string]string, cookies []Cookie) (*Manifest, error) {
+	target := manifestURL
+	if target == "" {
+		target = strings.TrimRight(baseURL, "/") + "/_loupe/manifest.json"
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if len(cookies) > 0 {
+		var parts []string
+		for _, ck := range cookies {
+			parts = append(parts, fmt.Sprintf("%s=%s", ck.Name, ck.Value))
+		}
+		req.Header.Set("Cookie", strings.Join(parts, "; "))
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil // Fallback cleanly to generic discovery
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "json") {
+		return nil, nil
+	}
+
+	var m Manifest
+	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
+		return nil, fmt.Errorf("decode loupe manifest: %w", err)
+	}
+	if len(m.Routes) == 0 {
+		return nil, nil
+	}
+	return &m, nil
+}

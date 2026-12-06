@@ -1,0 +1,86 @@
+package loupetest
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestCheckWithAsakaStyleManifest(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/admin/_loupe/manifest.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version":       "1",
+			"framework":     "asaka",
+			"panel":         "Admin",
+			"prefix":        "/admin",
+			"rtl_supported": true,
+			"routes": []map[string]any{
+				{
+					"name":             "dashboard",
+					"path":             "/admin",
+					"kind":             "dashboard",
+					"expect_component": "Admin/Dashboard",
+				},
+				{
+					"name":             "orders-index",
+					"path":             "/admin/orders",
+					"kind":             "resource_index",
+					"resource":         "orders",
+					"expect_component": "Admin/ResourceIndex",
+					"expect_columns":   []string{"order_number", "amount"},
+				},
+			},
+			"personas": []map[string]any{
+				{"name": "admin", "headers": map[string]string{"X-Test-Role": "admin"}},
+			},
+		})
+	})
+
+	renderInertia := func(w http.ResponseWriter, title, component string, props map[string]any) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Server-Timing", "app;dur=4.2, db;dur=1.1")
+		pageJSON, _ := json.Marshal(map[string]any{"component": component, "props": props})
+		fmt.Fprintf(w, `<!doctype html><html><head><title>%s</title></head><body style="font-family:sans-serif;padding:24px"><div id="app" data-page='%s'><h1>%s</h1><p>Asaka visual test harness rendered cleanly with sufficient text content.</p></div></body></html>`,
+			title, string(pageJSON), title)
+	}
+
+	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test-Role") != "admin" {
+			http.Error(w, "missing persona header", http.StatusForbidden)
+			return
+		}
+		renderInertia(w, "Dashboard", "Admin/Dashboard", map[string]any{})
+	})
+	mux.HandleFunc("/admin/orders", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test-Role") != "admin" {
+			http.Error(w, "missing persona header", http.StatusForbidden)
+			return
+		}
+		renderInertia(w, "Orders", "Admin/ResourceIndex", map[string]any{
+			"columns": []map[string]string{{"name": "order_number"}, {"name": "amount"}},
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	rep := Check(t, srv.URL+"/admin", Options{
+		Dark:           true,
+		Mobile:         true,
+		SkipIfNoChrome: true,
+		FailOnWarn:     true,
+	})
+	if rep.Mode != "manifest" || rep.Framework != "asaka" {
+		t.Fatalf("expected manifest/asaka mode, got mode=%q framework=%q", rep.Mode, rep.Framework)
+	}
+	if rep.Summary.Total != 6 || rep.Summary.Pass != 6 {
+		t.Fatalf("expected 6/6 PASS (2 routes x light/dark/mobile), got %+v", rep.Summary)
+	}
+	if rep.Shots[0].ServerTiming == "" {
+		t.Fatalf("expected Server-Timing header to be captured, got empty")
+	}
+}

@@ -17,29 +17,33 @@ import (
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
+	"github.com/qalainau/loupe/internal/manifest"
 	"github.com/qalainau/loupe/internal/runner"
 	"github.com/qalainau/loupe/internal/sheet"
 )
 
 // Options configures a Loupe visual check run.
 type Options struct {
-	BaseURL      string            `json:"url"`
-	OutDir       string            `json:"out_dir,omitempty"`
-	Cmd          string            `json:"cmd,omitempty"`
-	Routes       []string          `json:"routes,omitempty"`
-	Resource     string            `json:"resource,omitempty"`
-	Concurrency  int               `json:"concurrency,omitempty"`
-	Dark         bool              `json:"dark"`
-	Mobile       bool              `json:"mobile"`
-	RTL          bool              `json:"rtl"`
-	WaitMs       int               `json:"wait_ms,omitempty"`
-	TimeoutSec   int               `json:"timeout_sec,omitempty"`
-	LoginURL     string            `json:"login_url,omitempty"`
-	Email        string            `json:"email,omitempty"`
-	Password     string            `json:"password,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	Cookies      []CookieSpec      `json:"cookies,omitempty"`
-	ChromeBin    string            `json:"chrome_bin,omitempty"`
+	BaseURL     string            `json:"url"`
+	OutDir      string            `json:"out_dir,omitempty"`
+	Cmd         string            `json:"cmd,omitempty"`
+	ManifestURL string            `json:"manifest_url,omitempty"`
+	Routes      []string          `json:"routes,omitempty"`
+	Resource    string            `json:"resource,omitempty"`
+	All         bool              `json:"all,omitempty"`
+	Persona     string            `json:"persona,omitempty"`
+	Concurrency int               `json:"concurrency,omitempty"`
+	Dark        bool              `json:"dark"`
+	Mobile      bool              `json:"mobile"`
+	RTL         bool              `json:"rtl"`
+	WaitMs      int               `json:"wait_ms,omitempty"`
+	TimeoutSec  int               `json:"timeout_sec,omitempty"`
+	LoginURL    string            `json:"login_url,omitempty"`
+	Email       string            `json:"email,omitempty"`
+	Password    string            `json:"password,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Cookies     []CookieSpec      `json:"cookies,omitempty"`
+	ChromeBin   string            `json:"chrome_bin,omitempty"`
 }
 
 // CookieSpec defines an HTTP cookie injected into Chrome before navigation.
@@ -48,16 +52,22 @@ type CookieSpec struct {
 	Value string `json:"value"`
 }
 
-// ShotSpec describes a single viewport/theme capture target.
+// ShotSpec describes a single viewport/theme/persona capture target.
 type ShotSpec struct {
-	Name   string `json:"name"`
-	URL    string `json:"url"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Dark   bool   `json:"dark"`
-	RTL    bool   `json:"rtl"`
-	Mobile bool   `json:"mobile"`
-	WaitMs int    `json:"wait_ms"`
+	Name            string            `json:"name"`
+	URL             string            `json:"url"`
+	Width           int               `json:"width"`
+	Height          int               `json:"height"`
+	Dark            bool              `json:"dark"`
+	RTL             bool              `json:"rtl"`
+	Mobile          bool              `json:"mobile"`
+	WaitMs          int               `json:"wait_ms"`
+	Persona         string            `json:"persona,omitempty"`
+	ExpectComponent string            `json:"expect_component,omitempty"`
+	ExpectColumns   []string          `json:"expect_columns,omitempty"`
+	ExpectFields    []string          `json:"expect_fields,omitempty"`
+	ExtraHeaders    map[string]string `json:"-"`
+	ExtraCookies    []CookieSpec      `json:"-"`
 }
 
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
@@ -65,6 +75,8 @@ type DOMAudit struct {
 	Title              string   `json:"title"`
 	H1                 string   `json:"h1"`
 	InertiaComponent   string   `json:"inertia_component,omitempty"`
+	InertiaColumns     []string `json:"inertia_columns,omitempty"`
+	InertiaFields      []string `json:"inertia_fields,omitempty"`
 	DOMNodes           int      `json:"dom_nodes"`
 	TextLength         int      `json:"text_length"`
 	ScrollWidth        int      `json:"scroll_width"`
@@ -85,6 +97,7 @@ type ShotResult struct {
 	ConsoleErrors  []string    `json:"console_errors,omitempty"`
 	PageExceptions []string    `json:"page_exceptions,omitempty"`
 	HTTPFailures   []string    `json:"http_failures,omitempty"`
+	ServerTiming   string      `json:"server_timing,omitempty"`
 	Audit          DOMAudit    `json:"audit"`
 	DurationMs     int64       `json:"duration_ms"`
 	ImagePath      string      `json:"image_path"`
@@ -102,6 +115,8 @@ type Summary struct {
 // Report is the top-level JSON output of `loupe check`.
 type Report struct {
 	BaseURL         string       `json:"base_url"`
+	Mode            string       `json:"mode"` // manifest, explicit, auto
+	Framework       string       `json:"framework,omitempty"`
 	StartedAt       string       `json:"started_at"`
 	TotalDurationMs int64        `json:"total_duration_ms"`
 	OutDir          string       `json:"out_dir"`
@@ -121,7 +136,7 @@ type DiffReport struct {
 }
 
 // Run executes a full Loupe visual check: optional app launch, optional login,
-// auto-discovery or explicit routes, parallel capture, DOM audit, and Contact Sheet synthesis.
+// manifest-driven or auto-discovery capture, DOM & Inertia contract audits, and Contact Sheet synthesis.
 func Run(ctx context.Context, opts Options) (*Report, error) {
 	started := time.Now()
 	if opts.BaseURL == "" {
@@ -146,7 +161,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(opts.TimeoutSec)*time.Second)
 	defer cancel()
 
-	// Optionally start local app command and wait until BaseURL responds.
 	proc, err := runner.Start(ctx, opts.Cmd, opts.BaseURL, 25*time.Second)
 	if err != nil {
 		return nil, err
@@ -161,7 +175,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 
 	baseURL := strings.TrimRight(opts.BaseURL, "/")
 
-	// Perform form login once in the shared Chrome profile so all tabs inherit session cookies.
 	if opts.Email != "" && opts.Password != "" {
 		loginURL := opts.LoginURL
 		if loginURL == "" {
@@ -172,10 +185,15 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 	}
 
-	var shots []ShotResult
-	var specs []ShotSpec
+	var (
+		mode      = "auto"
+		framework = ""
+		shots     []ShotResult
+		specs     []ShotSpec
+	)
 
 	if len(opts.Routes) > 0 {
+		mode = "explicit"
 		for _, r := range opts.Routes {
 			fullURL := resolveRouteURL(baseURL, r)
 			name := sanitizeName(r)
@@ -191,47 +209,59 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			}
 		}
 	} else {
-		// Auto-discover mode: capture landing/dashboard first, then discover resources & record pages.
-		dashSpec := ShotSpec{Name: "home", URL: baseURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
-		dashRes, err := captureShot(ctx, browser, dashSpec, opts)
-		if err != nil {
-			return nil, fmt.Errorf("capture home: %w", err)
+		// Try Loupe Manifest first (e.g. Asaka WithLoupe / Laravel / Filament adapter)
+		mCookies := make([]manifest.Cookie, 0, len(opts.Cookies))
+		for _, c := range opts.Cookies {
+			mCookies = append(mCookies, manifest.Cookie{Name: c.Name, Value: c.Value})
 		}
-		shots = append(shots, dashRes)
-
-		if opts.Dark {
-			specs = append(specs, ShotSpec{Name: "home-dark", URL: baseURL, Width: 1440, Height: 900, Dark: true, WaitMs: opts.WaitMs})
-		}
-		if opts.Mobile {
-			specs = append(specs, ShotSpec{Name: "home-mobile", URL: baseURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
-		}
-		if opts.RTL {
-			specs = append(specs, ShotSpec{Name: "home-rtl", URL: baseURL, Width: 1440, Height: 900, RTL: true, WaitMs: opts.WaitMs})
-		}
-
-		slug := opts.Resource
-		if slug == "" {
-			slug = PickFirstResourceSlug(baseURL, dashRes.Audit.SidebarLinks)
-		}
-		if slug != "" {
-			idxURL := baseURL + "/" + slug
-			idxSpec := ShotSpec{Name: slug + "-index", URL: idxURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
-			idxRes, err := captureShot(ctx, browser, idxSpec, opts)
+		m, _ := manifest.Fetch(ctx, baseURL, opts.ManifestURL, opts.Headers, mCookies)
+		if m != nil {
+			mode = "manifest"
+			framework = m.Framework
+			specs = buildSpecsFromManifest(baseURL, m, opts)
+		} else {
+			// Generic auto-discovery fallback
+			dashSpec := ShotSpec{Name: "home", URL: baseURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
+			dashRes, err := captureShot(ctx, browser, dashSpec, opts)
 			if err != nil {
-				return nil, fmt.Errorf("capture %s index: %w", slug, err)
+				return nil, fmt.Errorf("capture home: %w", err)
 			}
-			shots = append(shots, idxRes)
+			shots = append(shots, dashRes)
 
-			specs = append(specs, ShotSpec{Name: slug + "-create", URL: idxURL + "/create", Width: 1440, Height: 900, WaitMs: opts.WaitMs})
-			viewURL, editURL := DiscoverRecordURLs(baseURL, slug, idxRes.Audit.RowLinks)
-			if viewURL != "" {
-				specs = append(specs, ShotSpec{Name: slug + "-view", URL: viewURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
-			}
-			if editURL != "" {
-				specs = append(specs, ShotSpec{Name: slug + "-edit", URL: editURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+			if opts.Dark {
+				specs = append(specs, ShotSpec{Name: "home-dark", URL: baseURL, Width: 1440, Height: 900, Dark: true, WaitMs: opts.WaitMs})
 			}
 			if opts.Mobile {
-				specs = append(specs, ShotSpec{Name: slug + "-index-mobile", URL: idxURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
+				specs = append(specs, ShotSpec{Name: "home-mobile", URL: baseURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
+			}
+			if opts.RTL {
+				specs = append(specs, ShotSpec{Name: "home-rtl", URL: baseURL, Width: 1440, Height: 900, RTL: true, WaitMs: opts.WaitMs})
+			}
+
+			slug := opts.Resource
+			if slug == "" {
+				slug = PickFirstResourceSlug(baseURL, dashRes.Audit.SidebarLinks)
+			}
+			if slug != "" {
+				idxURL := baseURL + "/" + slug
+				idxSpec := ShotSpec{Name: slug + "-index", URL: idxURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
+				idxRes, err := captureShot(ctx, browser, idxSpec, opts)
+				if err != nil {
+					return nil, fmt.Errorf("capture %s index: %w", slug, err)
+				}
+				shots = append(shots, idxRes)
+
+				specs = append(specs, ShotSpec{Name: slug + "-create", URL: idxURL + "/create", Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+				viewURL, editURL := DiscoverRecordURLs(baseURL, slug, idxRes.Audit.RowLinks)
+				if viewURL != "" {
+					specs = append(specs, ShotSpec{Name: slug + "-view", URL: viewURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+				}
+				if editURL != "" {
+					specs = append(specs, ShotSpec{Name: slug + "-edit", URL: editURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs})
+				}
+				if opts.Mobile {
+					specs = append(specs, ShotSpec{Name: slug + "-index-mobile", URL: idxURL, Width: 390, Height: 844, Mobile: true, WaitMs: opts.WaitMs})
+				}
 			}
 		}
 	}
@@ -289,6 +319,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 
 	rep := &Report{
 		BaseURL:         baseURL,
+		Mode:            mode,
+		Framework:       framework,
 		StartedAt:       started.Format(time.RFC3339),
 		TotalDurationMs: time.Since(started).Milliseconds(),
 		OutDir:          opts.OutDir,
@@ -302,6 +334,109 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, err
 	}
 	return rep, nil
+}
+
+func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) []ShotSpec {
+	u, _ := url.Parse(baseURL)
+	origin := ""
+	if u != nil && u.Scheme != "" && u.Host != "" {
+		origin = u.Scheme + "://" + u.Host
+	}
+
+	// Select routes based on --resource and --all
+	var selected []manifest.Route
+	for _, r := range m.Routes {
+		if opts.Resource != "" {
+			if r.Kind == "dashboard" || r.Resource == opts.Resource {
+				selected = append(selected, r)
+			}
+		} else {
+			selected = append(selected, r)
+		}
+	}
+	if !opts.All && opts.Resource == "" && len(selected) > 12 {
+		selected = selected[:12]
+	}
+
+	// Select personas
+	var personas []manifest.Persona
+	if len(m.Personas) > 0 {
+		if opts.Persona == "all" {
+			personas = m.Personas
+		} else if opts.Persona != "" {
+			for _, p := range m.Personas {
+				if p.Name == opts.Persona {
+					personas = append(personas, p)
+				}
+			}
+		} else {
+			personas = []manifest.Persona{m.Personas[0]}
+		}
+	}
+	if len(personas) == 0 {
+		personas = []manifest.Persona{{Name: ""}}
+	}
+
+	var specs []ShotSpec
+	for _, p := range personas {
+		pCookies := make([]CookieSpec, 0, len(p.Cookies))
+		for _, ck := range p.Cookies {
+			pCookies = append(pCookies, CookieSpec{Name: ck.Name, Value: ck.Value})
+		}
+		for i, r := range selected {
+			fullURL := r.Path
+			if !strings.HasPrefix(fullURL, "http://") && !strings.HasPrefix(fullURL, "https://") {
+				if origin != "" && strings.HasPrefix(fullURL, "/") {
+					fullURL = origin + fullURL
+				} else {
+					fullURL = resolveRouteURL(baseURL, fullURL)
+				}
+			}
+			baseName := r.Name
+			if p.Name != "" && len(personas) > 1 {
+				baseName = p.Name + "-" + baseName
+			}
+
+			baseSpec := ShotSpec{
+				Name:            baseName,
+				URL:             fullURL,
+				Width:           1440,
+				Height:          900,
+				WaitMs:          opts.WaitMs,
+				Persona:         p.Name,
+				ExpectComponent: r.ExpectComponent,
+				ExpectColumns:   r.ExpectColumns,
+				ExpectFields:    r.ExpectFields,
+				ExtraHeaders:    p.Headers,
+				ExtraCookies:    pCookies,
+			}
+			specs = append(specs, baseSpec)
+
+			// Add dark / mobile / rtl variants for dashboard & resource index pages
+			isKeyScreen := i == 0 || r.Kind == "dashboard" || r.Kind == "resource_index"
+			if isKeyScreen && opts.Dark {
+				d := baseSpec
+				d.Name = baseName + "-dark"
+				d.Dark = true
+				specs = append(specs, d)
+			}
+			if isKeyScreen && opts.Mobile {
+				mob := baseSpec
+				mob.Name = baseName + "-mobile"
+				mob.Width = 390
+				mob.Height = 844
+				mob.Mobile = true
+				specs = append(specs, mob)
+			}
+			if isKeyScreen && (opts.RTL || m.RTLSupported) && opts.RTL {
+				rtl := baseSpec
+				rtl.Name = baseName + "-rtl"
+				rtl.RTL = true
+				specs = append(specs, rtl)
+			}
+		}
+	}
+	return specs
 }
 
 // DiffDirs compares matching PNG screenshots between baselineDir and currentDir.
@@ -423,14 +558,12 @@ func applyHeadersAndCookies(ctx context.Context, cl *cdp.Client, targetURL strin
 	if len(headers) > 0 {
 		_, _ = cl.Call(ctx, "Network.setExtraHTTPHeaders", map[string]any{"headers": headers})
 	}
-	if len(cookies) > 0 {
-		for _, ck := range cookies {
-			_, _ = cl.Call(ctx, "Network.setCookie", map[string]any{
-				"name":  ck.Name,
-				"value": ck.Value,
-				"url":   targetURL,
-			})
-		}
+	for _, ck := range cookies {
+		_, _ = cl.Call(ctx, "Network.setCookie", map[string]any{
+			"name":  ck.Name,
+			"value": ck.Value,
+			"url":   targetURL,
+		})
 	}
 }
 
@@ -487,11 +620,22 @@ const auditJS = `(() => {
   }
 
   let inertiaComponent = '';
+  let inertiaColumns = [];
+  let inertiaFields = [];
   const appEl = document.getElementById('app');
   if (appEl && appEl.dataset && appEl.dataset.page) {
     try {
       const parsed = JSON.parse(appEl.dataset.page);
       inertiaComponent = parsed.component || '';
+      const props = parsed.props || {};
+      const cols = props.columns || (props.resource && props.resource.columns) || [];
+      if (Array.isArray(cols)) {
+        inertiaColumns = cols.map(c => c && (c.name || c.key)).filter(Boolean);
+      }
+      const flds = props.fields || (props.resource && props.resource.fields) || [];
+      if (Array.isArray(flds)) {
+        inertiaFields = flds.map(f => f && (f.name || f.key)).filter(Boolean);
+      }
     } catch (_) {}
   }
 
@@ -507,6 +651,8 @@ const auditJS = `(() => {
     title: document.title || '',
     h1: h1El ? h1El.innerText.trim() : '',
     inertia_component: inertiaComponent,
+    inertia_columns: inertiaColumns,
+    inertia_fields: inertiaFields,
     dom_nodes: document.querySelectorAll('*').length,
     text_length: text.length,
     scroll_width: document.documentElement.scrollWidth,
@@ -537,7 +683,16 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
-	applyHeadersAndCookies(ctx, cl, spec.URL, opts.Headers, opts.Cookies)
+
+	mergedHeaders := make(map[string]string, len(opts.Headers)+len(spec.ExtraHeaders))
+	for k, v := range opts.Headers {
+		mergedHeaders[k] = v
+	}
+	for k, v := range spec.ExtraHeaders {
+		mergedHeaders[k] = v
+	}
+	mergedCookies := append(append([]CookieSpec(nil), opts.Cookies...), spec.ExtraCookies...)
+	applyHeadersAndCookies(ctx, cl, spec.URL, mergedHeaders, mergedCookies)
 
 	if _, err := cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
 		"width":             spec.Width,
@@ -559,6 +714,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		consoleErrors  []string
 		pageExceptions []string
 		httpFailures   []string
+		serverTiming   string
 		loadFired      = make(chan struct{}, 1)
 	)
 	stopEv := make(chan struct{})
@@ -615,15 +771,28 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 					}
 				case "Network.responseReceived":
 					var p struct {
+						Type     string `json:"type"`
 						Response struct {
-							URL    string `json:"url"`
-							Status int    `json:"status"`
+							URL     string            `json:"url"`
+							Status  int               `json:"status"`
+							Headers map[string]string `json:"headers"`
 						} `json:"response"`
 					}
-					if json.Unmarshal(ev.Params, &p) == nil && p.Response.Status >= 400 {
-						evMu.Lock()
-						httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
-						evMu.Unlock()
+					if json.Unmarshal(ev.Params, &p) == nil {
+						if p.Response.Status >= 400 && !(p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")) {
+							evMu.Lock()
+							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
+							evMu.Unlock()
+						}
+						if p.Type == "Document" {
+							for hk, hv := range p.Response.Headers {
+								if strings.EqualFold(hk, "server-timing") && hv != "" {
+									evMu.Lock()
+									serverTiming = hv
+									evMu.Unlock()
+								}
+							}
+						}
 					}
 				}
 			}
@@ -700,6 +869,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	cErrs := append([]string(nil), consoleErrors...)
 	pExcs := append([]string(nil), pageExceptions...)
 	hFails := append([]string(nil), httpFailures...)
+	st := serverTiming
 	evMu.Unlock()
 
 	status := "PASS"
@@ -715,6 +885,26 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	if audit.TextLength < 20 {
 		status = "FAIL"
 		issues = append(issues, "page appears empty (text_length < 20)")
+	}
+	if spec.ExpectComponent != "" && audit.InertiaComponent != "" && audit.InertiaComponent != spec.ExpectComponent {
+		status = "FAIL"
+		issues = append(issues, fmt.Sprintf("expected Inertia component %q, got %q", spec.ExpectComponent, audit.InertiaComponent))
+	}
+	if len(spec.ExpectColumns) > 0 && len(audit.InertiaColumns) > 0 {
+		if missing := missingStrings(spec.ExpectColumns, audit.InertiaColumns); len(missing) > 0 {
+			if status == "PASS" {
+				status = "WARN"
+			}
+			issues = append(issues, fmt.Sprintf("missing expected columns: %s", strings.Join(missing, ", ")))
+		}
+	}
+	if len(spec.ExpectFields) > 0 && len(audit.InertiaFields) > 0 {
+		if missing := missingStrings(spec.ExpectFields, audit.InertiaFields); len(missing) > 0 {
+			if status == "PASS" {
+				status = "WARN"
+			}
+			issues = append(issues, fmt.Sprintf("missing expected fields: %s", strings.Join(missing, ", ")))
+		}
 	}
 	if len(cErrs) > 0 {
 		if status == "PASS" {
@@ -754,11 +944,26 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		ConsoleErrors:  cErrs,
 		PageExceptions: pExcs,
 		HTTPFailures:   hFails,
+		ServerTiming:   st,
 		Audit:          audit,
 		DurationMs:     time.Since(started).Milliseconds(),
 		ImagePath:      imgPath,
 		img:            decoded,
 	}, nil
+}
+
+func missingStrings(expected, actual []string) []string {
+	set := make(map[string]bool, len(actual))
+	for _, a := range actual {
+		set[a] = true
+	}
+	var missing []string
+	for _, e := range expected {
+		if !set[e] {
+			missing = append(missing, e)
+		}
+	}
+	return missing
 }
 
 // PickFirstResourceSlug extracts a primary resource slug from admin sidebar links.
