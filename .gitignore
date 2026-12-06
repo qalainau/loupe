@@ -1,5 +1,6 @@
 .loupe/
 *.png
 !docs/*.png
+!docs/images/*.png
 loupe
 .DS_Store
