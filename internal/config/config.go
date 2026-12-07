@@ -35,6 +35,8 @@ type File struct {
 	Headers     map[string]string        `yaml:"headers" json:"headers"`
 	Cookies     []Cookie                 `yaml:"cookies" json:"cookies"`
 	ReadOnly    bool                     `yaml:"read_only" json:"read_only"`
+	TLSWarnDays int                      `yaml:"tls_warn_days" json:"tls_warn_days"`
+	MaxTTFBMs   int                      `yaml:"max_ttfb_ms" json:"max_ttfb_ms"`
 	Personas    map[string]PersonaEntry  `yaml:"personas" json:"personas"`
 	Routes      []RouteEntry             `yaml:"routes" json:"routes"`
 	Targets     []TargetEntry            `yaml:"targets" json:"targets"`
@@ -235,6 +237,12 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	}
 	if !setFlags["read-only"] && f.ReadOnly {
 		opts.ReadOnly = true
+	}
+	if !setFlags["tls-warn-days"] && f.TLSWarnDays > 0 {
+		opts.TLSWarnDays = f.TLSWarnDays
+	}
+	if !setFlags["max-ttfb-ms"] && f.MaxTTFBMs > 0 {
+		opts.MaxTTFBMs = f.MaxTTFBMs
 	}
 	if len(f.Personas) > 0 && len(opts.Personas) == 0 {
 		names := make([]string, 0, len(f.Personas))

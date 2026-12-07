@@ -55,6 +55,8 @@ type Options struct {
 	SessionCache bool              `json:"session_cache,omitempty"` // cache login cookies in .loupe/sessions/ (0600) to skip repeated logins
 	Personas     []PersonaConfig   `json:"personas,omitempty"`   // multi-role/multi-tenant isolated BrowserContexts
 	ViewerURL    string            `json:"viewer_url,omitempty"` // optional override for Loupe Pro ingest URL
+	TLSWarnDays  int               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
+	MaxTTFBMs    int               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
 }
 
 // PersonaConfig defines an isolated role or SaaS tenant account with its own Chrome BrowserContext.
@@ -115,17 +117,20 @@ type DOMAudit struct {
 	UntranslatedKeys   []string `json:"untranslated_keys,omitempty"`
 	SidebarLinks       []string `json:"sidebar_links,omitempty"`
 	RowLinks           []string `json:"row_links,omitempty"`
+	TTFBMs             int64    `json:"ttfb_ms,omitempty"`
+	LoadMs             int64    `json:"load_ms,omitempty"`
 }
 
 // ShotResult is the outcome of capturing and auditing a single page.
 type ShotResult struct {
-	Spec           ShotSpec    `json:"spec"`
-	Status         string      `json:"status"` // PASS, WARN, FAIL
-	Issues         []string    `json:"issues,omitempty"`
-	ConsoleErrors  []string    `json:"console_errors,omitempty"`
-	PageExceptions []string    `json:"page_exceptions,omitempty"`
-	HTTPFailures   []string    `json:"http_failures,omitempty"`
-	ServerTiming   string       `json:"server_timing,omitempty"`
+	Spec           ShotSpec       `json:"spec"`
+	Status         string         `json:"status"` // PASS, WARN, FAIL
+	Issues         []string       `json:"issues,omitempty"`
+	ConsoleErrors  []string       `json:"console_errors,omitempty"`
+	PageExceptions []string       `json:"page_exceptions,omitempty"`
+	HTTPFailures   []string       `json:"http_failures,omitempty"`
+	NetworkIssues  []NetworkEntry `json:"network_issues,omitempty"`
+	ServerTiming   string         `json:"server_timing,omitempty"`
 	Steps          []StepResult `json:"steps,omitempty"`
 	Audit          DOMAudit     `json:"audit"`
 	DurationMs     int64       `json:"duration_ms"`
@@ -157,6 +162,8 @@ type Report struct {
 	OutDir          string       `json:"out_dir"`
 	ContactSheet    string       `json:"contact_sheet"`
 	Summary         Summary      `json:"summary"`
+	TLS             *TLSInfo     `json:"tls,omitempty"`
+	VisualDiff      *DiffReport  `json:"visual_diff,omitempty"`
 	Shots           []ShotResult `json:"shots"`
 }
 
@@ -429,6 +436,24 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, fmt.Errorf("contact sheet: %w", err)
 	}
 
+	tlsInfo := CheckTLS(ctx, baseURL)
+	if lvl, msg := formatTLSWarning(tlsInfo, opts.TLSWarnDays); lvl != "" && len(shots) > 0 {
+		shots[0].Issues = append(shots[0].Issues, msg)
+		if lvl == "FAIL" && shots[0].Status != "FAIL" {
+			if shots[0].Status == "PASS" {
+				sum.Pass--
+			} else if shots[0].Status == "WARN" {
+				sum.Warn--
+			}
+			shots[0].Status = "FAIL"
+			sum.Fail++
+		} else if lvl == "WARN" && shots[0].Status == "PASS" {
+			sum.Pass--
+			shots[0].Status = "WARN"
+			sum.Warn++
+		}
+	}
+
 	project, branch, commit := detectProjectMeta()
 	if opts.Project != "" {
 		project = opts.Project
@@ -446,6 +471,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		OutDir:          opts.OutDir,
 		ContactSheet:    sheetPath,
 		Summary:         sum,
+		TLS:             tlsInfo,
 		Shots:           shots,
 	}
 
@@ -816,6 +842,9 @@ const auditJS = `(() => {
     .map(a => a.getAttribute('href') || '')
     .filter(Boolean);
 
+  const nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null;
+  const ttfbMs = nav && nav.responseStart > 0 ? Math.round(nav.responseStart - (nav.requestStart || 0)) : 0;
+  const loadMs = nav && nav.loadEventEnd > 0 ? Math.round(nav.loadEventEnd - (nav.startTime || 0)) : 0;
   return JSON.stringify({
     title: document.title || '',
     h1: h1El ? h1El.innerText.trim() : '',
@@ -835,7 +864,9 @@ const auditJS = `(() => {
     stuck_loading: stuckLoading,
     untranslated_keys: untranslated,
     sidebar_links: Array.from(new Set(sidebarLinks)),
-    row_links: Array.from(new Set(rowLinks)).slice(0, 60)
+    row_links: Array.from(new Set(rowLinks)).slice(0, 60),
+    ttfb_ms: ttfbMs,
+    load_ms: loadMs
   });
 })()`
 
@@ -889,6 +920,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		consoleErrors  []string
 		pageExceptions []string
 		httpFailures   []string
+		netPending     []pendingNetIssue
+		reqStarted     = make(map[string]reqTrack)
 		serverTiming   string
 		inflight       = make(map[string]struct{})
 		netIntercept   = &networkInterceptor{}
@@ -919,12 +952,16 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 					var p struct {
 						RequestID string `json:"requestId"`
 						Type      string `json:"type"`
+						Request   struct {
+							Method string `json:"method"`
+						} `json:"request"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
 						// Exclude long-lived streams (SSE / WebSocket) from network-idle tracking.
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
 							evMu.Lock()
 							inflight[p.RequestID] = struct{}{}
+							reqStarted[p.RequestID] = reqTrack{method: p.Request.Method, started: time.Now()}
 							evMu.Unlock()
 						}
 					}
@@ -981,17 +1018,45 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 						RequestID string `json:"requestId"`
 						Type      string `json:"type"`
 						Response  struct {
-							URL     string            `json:"url"`
-							Status  int               `json:"status"`
-							Headers map[string]string `json:"headers"`
+							URL      string            `json:"url"`
+							Status   int               `json:"status"`
+							MimeType string            `json:"mimeType"`
+							Headers  map[string]string `json:"headers"`
 						} `json:"response"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil {
-						if p.Response.Status >= 400 && !(p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")) {
-							evMu.Lock()
-							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
-							evMu.Unlock()
+						isFavicon404 := p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")
+						evMu.Lock()
+						rt, hasRT := reqStarted[p.RequestID]
+						var durMs int64
+						if hasRT {
+							durMs = time.Since(rt.started).Milliseconds()
 						}
+						if p.Response.Status >= 400 && !isFavicon404 {
+							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
+							netPending = append(netPending, pendingNetIssue{
+								reqID: p.RequestID,
+								entry: NetworkEntry{
+									Method:     rt.method,
+									URL:        p.Response.URL,
+									Status:     p.Response.Status,
+									DurationMs: durMs,
+									MimeType:   p.Response.MimeType,
+								},
+							})
+						} else if durMs >= 1500 && p.Type != "EventSource" && p.Type != "WebSocket" {
+							netPending = append(netPending, pendingNetIssue{
+								entry: NetworkEntry{
+									Method:     rt.method,
+									URL:        p.Response.URL,
+									Status:     p.Response.Status,
+									DurationMs: durMs,
+									MimeType:   p.Response.MimeType,
+									Slow:       true,
+								},
+							})
+						}
+						evMu.Unlock()
 						// Remove SSE / streaming responses from inflight immediately once headers arrive.
 						for hk, hv := range p.Response.Headers {
 							if strings.EqualFold(hk, "content-type") && strings.Contains(strings.ToLower(hv), "text/event-stream") {
@@ -1132,10 +1197,13 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	cErrs := append([]string(nil), consoleErrors...)
 	pExcs := append([]string(nil), pageExceptions...)
 	hFails := append([]string(nil), httpFailures...)
+	nPend := append([]pendingNetIssue(nil), netPending...)
 	st := serverTiming
 	evMu.Unlock()
 
+	netIssues := resolveNetworkIssues(ctx, cl, nPend)
 	status, issues := evaluateAudit(spec, audit, cErrs, pExcs, hFails, stepFailures)
+	status, issues = applyTTFBWarning(status, issues, audit.TTFBMs, opts.MaxTTFBMs)
 	var snapPath string
 	if opts.Snapshots || status != "PASS" {
 		snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, spec.Name)
@@ -1149,6 +1217,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		ConsoleErrors:  cErrs,
 		PageExceptions: pExcs,
 		HTTPFailures:   hFails,
+		NetworkIssues:  netIssues,
 		ServerTiming:   st,
 		Steps:          stepResults,
 		Audit:          audit,

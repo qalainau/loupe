@@ -172,6 +172,8 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		consoleErrors  []string
 		pageExceptions []string
 		httpFailures   []string
+		netPending     []pendingNetIssue
+		reqStarted     = make(map[string]reqTrack)
 		serverTiming   string
 		inflight       = make(map[string]struct{})
 		netIntercept   = &networkInterceptor{}
@@ -202,11 +204,15 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 					var p struct {
 						RequestID string `json:"requestId"`
 						Type      string `json:"type"`
+						Request   struct {
+							Method string `json:"method"`
+						} `json:"request"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
 							evMu.Lock()
 							inflight[p.RequestID] = struct{}{}
+							reqStarted[p.RequestID] = reqTrack{method: p.Request.Method, started: time.Now()}
 							evMu.Unlock()
 						}
 					}
@@ -263,17 +269,45 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 						RequestID string `json:"requestId"`
 						Type      string `json:"type"`
 						Response  struct {
-							URL     string            `json:"url"`
-							Status  int               `json:"status"`
-							Headers map[string]string `json:"headers"`
+							URL      string            `json:"url"`
+							Status   int               `json:"status"`
+							MimeType string            `json:"mimeType"`
+							Headers  map[string]string `json:"headers"`
 						} `json:"response"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil {
-						if p.Response.Status >= 400 && !(p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")) {
-							evMu.Lock()
-							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
-							evMu.Unlock()
+						isFavicon404 := p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")
+						evMu.Lock()
+						rt, hasRT := reqStarted[p.RequestID]
+						var durMs int64
+						if hasRT {
+							durMs = time.Since(rt.started).Milliseconds()
 						}
+						if p.Response.Status >= 400 && !isFavicon404 {
+							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
+							netPending = append(netPending, pendingNetIssue{
+								reqID: p.RequestID,
+								entry: NetworkEntry{
+									Method:     rt.method,
+									URL:        p.Response.URL,
+									Status:     p.Response.Status,
+									DurationMs: durMs,
+									MimeType:   p.Response.MimeType,
+								},
+							})
+						} else if durMs >= 1500 && p.Type != "EventSource" && p.Type != "WebSocket" {
+							netPending = append(netPending, pendingNetIssue{
+								entry: NetworkEntry{
+									Method:     rt.method,
+									URL:        p.Response.URL,
+									Status:     p.Response.Status,
+									DurationMs: durMs,
+									MimeType:   p.Response.MimeType,
+									Slow:       true,
+								},
+							})
+						}
+						evMu.Unlock()
 						for hk, hv := range p.Response.Headers {
 							if strings.EqualFold(hk, "content-type") && strings.Contains(strings.ToLower(hv), "text/event-stream") {
 								evMu.Lock()
@@ -403,10 +437,13 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		cErrs := append([]string(nil), consoleErrors...)
 		pExcs := append([]string(nil), pageExceptions...)
 		hFails := append([]string(nil), httpFailures...)
+		nPend := append([]pendingNetIssue(nil), netPending...)
 		st := serverTiming
 		evMu.Unlock()
 
+		netIssues := resolveNetworkIssues(ctx, cl, nPend)
 		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
+		status, issues = applyTTFBWarning(status, issues, auditData.TTFBMs, opts.MaxTTFBMs)
 		var snapPath string
 		if opts.Snapshots || status != "PASS" {
 			snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, sp.Name)
@@ -421,6 +458,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				ConsoleErrors:  cErrs,
 				PageExceptions: pExcs,
 				HTTPFailures:   hFails,
+				NetworkIssues:  netIssues,
 				ServerTiming:   st,
 				Audit:          auditData,
 				DurationMs:     time.Since(varStarted).Milliseconds(),
