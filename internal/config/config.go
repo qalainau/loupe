@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,6 +37,46 @@ type File struct {
 	ReadOnly    bool                     `yaml:"read_only" json:"read_only"`
 	Personas    map[string]PersonaEntry  `yaml:"personas" json:"personas"`
 	Routes      []RouteEntry             `yaml:"routes" json:"routes"`
+	Targets     []TargetEntry            `yaml:"targets" json:"targets"`
+	Watch       WatchConfig              `yaml:"watch" json:"watch"`
+}
+
+// TargetEntry configures one site/server in a multi-target sweep (`targets:`).
+type TargetEntry struct {
+	Name        string            `yaml:"name" json:"name"`
+	URL         string            `yaml:"url" json:"url"`
+	OutDir      string            `yaml:"out_dir" json:"out_dir"`
+	Cmd         string            `yaml:"cmd" json:"cmd"`
+	ManifestURL string            `yaml:"manifest_url" json:"manifest_url"`
+	Resource    string            `yaml:"resource" json:"resource"`
+	All         bool              `yaml:"all" json:"all"`
+	Dark        *bool             `yaml:"dark" json:"dark"`
+	Mobile      *bool             `yaml:"mobile" json:"mobile"`
+	RTL         *bool             `yaml:"rtl" json:"rtl"`
+	WaitMs      int               `yaml:"wait_ms" json:"wait_ms"`
+	TimeoutSec  int               `yaml:"timeout_sec" json:"timeout_sec"`
+	LoginURL    string            `yaml:"login_url" json:"login_url"`
+	Email       string            `yaml:"email" json:"email"`
+	Password    string            `yaml:"password" json:"password"`
+	Headers     map[string]string `yaml:"headers" json:"headers"`
+	Cookies     []Cookie          `yaml:"cookies" json:"cookies"`
+	ReadOnly    *bool             `yaml:"read_only" json:"read_only"`
+	Routes      []RouteEntry      `yaml:"routes" json:"routes"`
+}
+
+// WatchConfig configures defaults for `loupe watch`.
+type WatchConfig struct {
+	Interval    string `yaml:"interval" json:"interval"`
+	Webhook     string `yaml:"webhook" json:"webhook"`
+	NotifyOS    *bool  `yaml:"notify_os" json:"notify_os"`
+	NotifyOn    string `yaml:"notify_on" json:"notify_on"`
+	Concurrency int    `yaml:"concurrency" json:"concurrency"`
+}
+
+// ResolvedTarget pairs a target display name with its fully merged audit.Options.
+type ResolvedTarget struct {
+	Name    string
+	Options audit.Options
 }
 
 // PersonaEntry defines an isolated role or SaaS tenant account in loupe.yaml.
@@ -219,26 +260,132 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 		}
 	}
 	if !setFlags["routes"] && len(f.Routes) > 0 && len(opts.Routes) == 0 && len(opts.RouteSpecs) == 0 {
-		for _, r := range f.Routes {
-			if r.Path == "" {
-				continue
-			}
-			name := r.Name
-			if name == "" {
-				name = strings.Trim(r.Path, "/")
-				if name == "" {
-					name = "home"
-				}
-				name = strings.NewReplacer("/", "-", "?", "-", "=", "-").Replace(name)
-			}
-			opts.RouteSpecs = append(opts.RouteSpecs, manifest.Route{
-				Name:            name,
-				Path:            r.Path,
-				ExpectComponent: r.ExpectComponent,
-				Steps:           r.Steps,
-			})
-		}
+		opts.RouteSpecs = routeEntriesToSpecs(f.Routes)
 	}
+}
+
+// BuildTargets resolves `targets:` into per-site audit.Options inheriting shared defaults.
+func (f *File) BuildTargets(base audit.Options, setFlags map[string]bool) []ResolvedTarget {
+	if f == nil || len(f.Targets) == 0 {
+		return nil
+	}
+	out := make([]ResolvedTarget, 0, len(f.Targets))
+	for i, te := range f.Targets {
+		if strings.TrimSpace(te.URL) == "" {
+			continue
+		}
+		name := strings.TrimSpace(te.Name)
+		if name == "" {
+			if u, err := url.Parse(te.URL); err == nil && u.Host != "" {
+				name = u.Host
+			} else {
+				name = "target-" + string(rune('1'+i))
+			}
+		}
+		o := base
+		o.Project = name
+		o.BaseURL = te.URL
+		o.Routes = nil
+		o.RouteSpecs = nil
+		if te.OutDir != "" {
+			o.OutDir = te.OutDir
+		} else {
+			baseOut := base.OutDir
+			if baseOut == "" {
+				baseOut = ".loupe/latest"
+			}
+			o.OutDir = filepath.Join(baseOut, sanitizeTargetDir(name))
+		}
+		if te.Cmd != "" {
+			o.Cmd = te.Cmd
+		}
+		if te.ManifestURL != "" {
+			o.ManifestURL = te.ManifestURL
+		}
+		if te.Resource != "" {
+			o.Resource = te.Resource
+		}
+		if te.All {
+			o.All = true
+		}
+		if !setFlags["dark"] && te.Dark != nil {
+			o.Dark = *te.Dark
+		}
+		if !setFlags["mobile"] && te.Mobile != nil {
+			o.Mobile = *te.Mobile
+		}
+		if !setFlags["rtl"] && te.RTL != nil {
+			o.RTL = *te.RTL
+		}
+		if te.WaitMs > 0 {
+			o.WaitMs = te.WaitMs
+		}
+		if te.TimeoutSec > 0 {
+			o.TimeoutSec = te.TimeoutSec
+		}
+		if te.LoginURL != "" {
+			o.LoginURL = te.LoginURL
+		}
+		if te.Email != "" {
+			o.Email = te.Email
+		}
+		if te.Password != "" {
+			o.Password = te.Password
+		}
+		if len(te.Headers) > 0 {
+			o.Headers = make(map[string]string, len(te.Headers))
+			for k, v := range te.Headers {
+				o.Headers[k] = v
+			}
+		}
+		if len(te.Cookies) > 0 {
+			o.Cookies = nil
+			for _, ck := range te.Cookies {
+				o.Cookies = append(o.Cookies, audit.CookieSpec{Name: ck.Name, Value: ck.Value})
+			}
+		}
+		if !setFlags["read-only"] && te.ReadOnly != nil {
+			o.ReadOnly = *te.ReadOnly
+		}
+		if len(te.Routes) > 0 {
+			o.RouteSpecs = routeEntriesToSpecs(te.Routes)
+		}
+		out = append(out, ResolvedTarget{Name: name, Options: o})
+	}
+	return out
+}
+
+func routeEntriesToSpecs(entries []RouteEntry) []manifest.Route {
+	var specs []manifest.Route
+	for _, r := range entries {
+		if r.Path == "" {
+			continue
+		}
+		name := r.Name
+		if name == "" {
+			name = strings.Trim(r.Path, "/")
+			if name == "" {
+				name = "home"
+			}
+			name = strings.NewReplacer("/", "-", "?", "-", "=", "-").Replace(name)
+		}
+		specs = append(specs, manifest.Route{
+			Name:            name,
+			Path:            r.Path,
+			ExpectComponent: r.ExpectComponent,
+			Steps:           r.Steps,
+		})
+	}
+	return specs
+}
+
+func sanitizeTargetDir(name string) string {
+	r := strings.NewReplacer("/", "-", "\\", "-", ":", "-", " ", "-", "?", "-", "*", "-")
+	s := strings.Trim(r.Replace(name), "-")
+	if s == "" {
+		return "target"
+	}
+	return s
 }
 
 // WriteSample creates a starter loupe.yaml file.

@@ -25,6 +25,7 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
+	Project     string            `json:"project,omitempty"`
 	BaseURL     string            `json:"url"`
 	OutDir      string            `json:"out_dir,omitempty"`
 	Cmd         string            `json:"cmd,omitempty"`
@@ -429,6 +430,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 
 	project, branch, commit := detectProjectMeta()
+	if opts.Project != "" {
+		project = opts.Project
+	}
 	rep := &Report{
 		RunID:           fmt.Sprintf("%s-%04d", started.Format("20060102-150405"), started.Nanosecond()/100000%10000),
 		Project:         project,

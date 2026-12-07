@@ -27,6 +27,12 @@ loupe mcp
 # Only capture manifest routes whose schema hash changed since the last run
 loupe check --url http://localhost:8000/admin --affected
 
+# Check multiple remote/local servers in parallel using `targets:` in servers.yaml
+loupe check --config servers.yaml
+
+# Periodically patrol servers and alert via Slack/Discord webhook & OS notification on issues
+loupe watch --config servers.yaml --interval 10m --webhook https://hooks.slack.com/services/...
+
 # Stop the warm background Chrome daemon (reused automatically across runs)
 loupe stop
 ```

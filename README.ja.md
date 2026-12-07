@@ -33,9 +33,42 @@ loupe check --url http://localhost:8000/admin --affected
 # 本番 URL 向けの安全な読み取り専用チェック（POST/PUT/DELETE 等の破壊操作をブロック）
 loupe check --url https://example.com --read-only
 
+# 複数サーバを一括チェック（servers.yaml に targets: を列挙）
+loupe check --config servers.yaml
+
+# 定期巡回パトロール＆異常時のみ Slack / Discord Webhook・OS 通知
+loupe watch --config servers.yaml --interval 10m --webhook https://hooks.slack.com/services/...
+
 # 常駐している Chrome デーモンを停止
 loupe stop
 ```
+
+## 複数サーバ一括チェック＆定期監視（`targets:` + `loupe watch`）
+
+```yaml
+# servers.yaml
+read_only: true
+dark: false
+mobile: true
+watch:
+  interval: 10m
+  webhook: ${SLACK_WEBHOOK_URL} # .env.loupe または環境変数から展開
+  notify_on: fail               # fail / warn / always
+  notify_os: true               # macOS / Linux デスクトップ通知
+  concurrency: 4
+targets:
+  - name: prod-lp
+    url: https://example.com
+    routes:
+      - path: /
+      - path: /pricing
+  - name: prod-app
+    url: https://app.example.com
+    dark: true
+```
+
+- `loupe check --config servers.yaml`：全サーバを並列一括チェックし、1 台が落ちていても残りのサーバ結果をすべて返します
+- `loupe watch --config servers.yaml`：一定間隔で自動巡回し、異常時だけ通知＆Loupe Pro へ送信します
 
 ## Go テスト連携（`loupetest`）
 
