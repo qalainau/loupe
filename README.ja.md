@@ -18,8 +18,14 @@ loupe check --url http://localhost:8000/admin \
   --email admin@example.com --password secret \
   --out .loupe/after
 
-# 変更前後のスクリーンショットを比較し、差分を赤枠ハイライト
-loupe diff --base .loupe/before --cur .loupe/after
+# 変更前後のスクリーンショットを比較し、差分を赤枠ハイライト（1% 以上変化で exit 2）
+loupe diff --base .loupe/before --cur .loupe/after --fail-on-diff 1.0
+
+# 撮影と同時に前回基準と自動 Diff ゲート（デプロイ直後チェック向け）
+loupe check --url https://example.com --read-only --baseline .loupe/before --fail-on-diff 1.0 --max-ttfb-ms 800
+
+# クライアント提出用の単一 HTML 検収レポートを生成（PDF 印刷対応・--base で差分画像も同梱）
+loupe report --in .loupe/latest --base .loupe/before --out acceptance-report.html
 
 # プロジェクト用の loupe.yaml とサンプルテストを生成
 loupe init
@@ -103,7 +109,9 @@ suite.Run()
 ## 自動検知する項目
 
 - 未捕捉の JavaScript 例外・コンソールエラー
-- HTTP 4xx / 5xx ネットワークエラー
+- HTTP 4xx / 5xx ネットワークエラー（レスポンス本文スニペット＋1500ms 以上の遅延 API も `network_issues` に記録）
+- HTTPS の SSL/TLS 証明書有効期限（`--tls-warn-days`、既定 14 日以下で WARN・期限切れで FAIL）
+- ページ TTFB / Load 時間（`--max-ttfb-ms` 超過で WARN）
 - 横スクロールはみ出し（`scrollWidth > clientWidth`）
 - 画像の読み込み失敗（`naturalWidth === 0`）
 - ダークモードでの白抜け・コントラスト異常

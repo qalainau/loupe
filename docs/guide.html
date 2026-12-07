@@ -138,6 +138,7 @@
       <a href="#speed">なぜ速いのか</a>
       <a href="#quickstart">3ステップ導入</a>
       <a href="#crud">操作・本番テスト</a>
+      <a href="#watch">監視・レポート</a>
       <a href="#pro">Loupe Proビューア</a>
       <a href="#video">解説動画</a>
     </div>
@@ -374,44 +375,129 @@ personas:
     </div>
   </section>
 
+  <!-- WATCH, HEALTH, DIFF GATE & ACCEPTANCE REPORT -->
+  <section id="watch">
+    <h2>6. 複数サーバ一括監視・SSL/TTFB・Diff ゲート・検収レポート</h2>
+    <p>
+      開発中のテストだけでなく、本番・ステージングを含む<strong>複数サーバの一括巡回・定期監視・デプロイ後ゲート・クライアント向け検収レポート出力</strong>まで 1 本の CLI で完結します。
+    </p>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>① 複数サーバ一括チェック（<code>targets:</code>）＆定期パトロール（<code>loupe watch</code>）</h3>
+        <p>
+          <code>servers.yaml</code> に複数サイトを並べるだけで全サーバを並列チェック。1 台落ちていても残りの結果をすべて返します。<code>loupe watch</code> なら一定間隔で自動巡回し、異常時だけ Slack / Discord Webhook と macOS 通知を飛ばします。
+        </p>
+        <pre><code># servers.yaml
+read_only: true
+mobile: true
+watch:
+  interval: 10m
+  webhook: ${SLACK_WEBHOOK_URL}
+  notify_on: fail   # fail / warn / always
+  notify_os: true
+targets:
+  - name: prod-lp
+    url: https://example.com
+    routes: [{ path: / }, { path: /pricing }]
+  - name: prod-app
+    url: https://app.example.com
+    dark: true</code></pre>
+        <pre><code>loupe check --config servers.yaml
+loupe watch --config servers.yaml</code></pre>
+      </div>
+
+      <div class="card">
+        <h3>② SSL 証明書期限・TTFB 劣化・失敗 API レスポンス記録</h3>
+        <p>
+          HTTPS サイトは<strong>SSL 証明書の残日数</strong>を自動チェック（既定 14 日以下で WARN・期限切れで FAIL）。同時に <strong>TTFB</strong>（<code>--max-ttfb-ms</code>）と、<strong>4xx/5xx の API レスポンス本文・1500ms 以上の遅延リクエスト</strong>（<code>network_issues</code>）を自動保存します。
+        </p>
+        <pre><code>loupe check \
+  --url https://example.com \
+  --read-only \
+  --tls-warn-days 14 \
+  --max-ttfb-ms 800</code></pre>
+        <p style="margin-top:10px;">
+          失敗した API のステータス・所要時間・レスポンス本文は、Loupe Pro の<strong>「AI 修正プロンプトをコピー」</strong>にも自動で添付されます。
+        </p>
+      </div>
+
+      <div class="card">
+        <h3>③ デプロイ直後の自動 Diff ゲート（<code>--fail-on-diff</code>）</h3>
+        <p>
+          前回の基準キャプチャと比較し、意図しないピクセル変化が指定パーセント以上あれば exit code 2 で落とせます。CI やデプロイ後フックから 1 行で組み込めます。
+        </p>
+        <pre><code># 撮影＋前回比 1.0% 以上の変化で FAIL
+loupe check \
+  --url https://example.com --read-only \
+  --baseline .loupe/before \
+  --fail-on-diff 1.0
+
+# 既存フォルダ同士の比較でも利用可能
+loupe diff --base .loupe/before --cur .loupe/after --fail-on-diff 1.0</code></pre>
+      </div>
+
+      <div class="card">
+        <h3>④ クライアント提出用の単一 HTML 検収レポート（<code>loupe report</code>）</h3>
+        <p>
+          全画面のキャプチャ画像を base64 埋め込みした<strong>自己完結 HTML（そのまま PDF 印刷可）</strong>を生成します。<code>--base</code> を渡せば Before/After の差分画像も 1 枚に同梱でき、受託開発の納品エビデンスにそのまま使えます。
+        </p>
+        <pre><code>loupe report \
+  --in .loupe/latest \
+  --base .loupe/before \
+  --title "2026年12月リリース 検収レポート" \
+  --out acceptance-report.html</code></pre>
+      </div>
+    </div>
+  </section>
+
   <!-- PRO VIEWER -->
   <section id="pro">
-    <h2>6. Loupe Pro デスクトップビューア（Ray 型の常駐アプリ）</h2>
+    <h2>7. Loupe Pro デスクトップビューア（インスペクタ＆監視ダッシュボード）</h2>
     <p>
-      <strong>Loupe Pro</strong> を起動して開きっぱなしにしておくと、どのプロジェクトから <code>loupe check</code> や <code>go test</code> を走らせても、すべての結果がリアルタイムで流れてきてローカル SQLite に自動記録されます。
+      <strong>Loupe Pro</strong> を起動して開きっぱなしにしておくと、どのプロジェクトから <code>loupe check</code> や <code>loupe watch</code>・<code>go test</code> を走らせても、すべての結果がリアルタイムで流れてきてローカル SQLite に自動記録されます。
+      <strong>日本語 / 英語切替</strong>・<strong>ライト / ダーク / OS 自動テーマ</strong>・<strong>画面リサイズ追随</strong>・<strong>⚙ 設定画面</strong>に対応しています。
     </p>
 
     <figure>
-      <img src="images/loupe-pro-ui.png" alt="Loupe Pro 3-Pane Desktop Viewer with Filmstrip" />
+      <img src="images/loupe-pro-ui.png" alt="Loupe Pro 3ペイン日本語インスペクタ画面（ダークモード）" />
       <figcaption>
-        <strong>Loupe Pro 実際の 3 ペイン画面。</strong>
-        左：プロジェクト／ブランチ別の Run 履歴、中央：サムネイル付き一覧、右：キャプチャ画像・コマ送り Filmstrip・診断バー。
+        <strong>Loupe Pro インスペクタ画面（ダークモード・日本語 UI）。</strong>
+        左：実行履歴、中央：サムネイル一覧、右：リサイズ追随キャプチャ・SSL 残日数・TTFB・ネットワーク異常診断・ワンクリック Chrome 起動。
+      </figcaption>
+    </figure>
+
+    <figure>
+      <img src="images/loupe-pro-dashboard.png" alt="Loupe Pro 監視ダッシュボード画面（ライトモード）" />
+      <figcaption>
+        <strong>Loupe Pro 監視ダッシュボード（ライトモード）。</strong>
+        サーバごとの最新ステータス・応答時間スパークライン（直近 10 回）・SSL 残日数（14 日以下は警告色）を一覧表示し、URL 入力や「▶ 再チェック」からターミナルなしで即チェックできます。
       </figcaption>
     </figure>
 
     <div class="grid-2">
       <div class="card">
         <h3>① 赤枠メモ → AI 修正プロンプト 1 クリックコピー</h3>
-        <p>画像上の気になる箇所をドラッグで赤枠指定して 1 行メモを書くだけ。URL・座標・エラー詳細・スクショパスをまとめてコピーし、Claude Code や Codex にそのまま貼れます。</p>
+        <p>画像上の気になる箇所をドラッグで赤枠指定して 1 行メモを書くだけ。URL・座標・エラー詳細・失敗した API レスポンス本文・スクショパスをまとめてコピーし、AI へそのまま渡せます。</p>
       </div>
       <div class="card">
         <h3>② エラー瞬間のブラウザ画面 ＆ セッション付き Chrome 起動</h3>
-        <p>失敗・警告時はその瞬間の HTML+CSS スナップショットを内蔵表示。さらに<strong>「Open Live in Chrome」</strong>を押せば、そのテスト時のログイン済みセッション Cookie を注入した本物の Chrome が即座に開きます。</p>
+        <p>失敗・警告時はその瞬間の HTML+CSS スナップショットを内蔵表示。ツールバーの<strong>「↗ Chrome で開く」</strong>または画面下部の青い URL をクリックすると、テスト時のログイン済みセッション Cookie を引き継いだ本物の Chrome が開きます。</p>
       </div>
       <div class="card">
-        <h3>③ Before / After スライダー ＆ 1 クリック Baseline 承認</h3>
-        <p>「意図通りの変更」ならボタン 1 発で新しい基準画像へ昇格。次回からはスライダーで 1px 単位の変化を見比べられます。</p>
+        <h3>③ 監視ダッシュボード ＆ ワンクリック再チェック</h3>
+        <p>ヘッダーの<strong>「監視ダッシュボード」</strong>に切り替えると、全サーバの最新ステータス・SSL 残日数・TTFB・履歴スパークラインを一覧でき、その場から <code>--read-only</code> で即再チェックできます。</p>
       </div>
       <div class="card">
-        <h3>④ 操作コマ送り（Filmstrip）＆ 並列ピン留め比較</h3>
-        <p><code>--filmstrip</code> 付きで流せば、各操作ステップ直後のサムネイルを <code>←</code> / <code>→</code> キーでコマ送り可能。複数画面をピン留めして並べて比較もできます。</p>
+        <h3>④ ライト/ダーク・日本語/英語・レスポンシブ対応</h3>
+        <p>ヘッダー右上の<strong>「⚙ 設定」</strong>から外観テーマ（自動 / ライト / ダーク）・言語（日本語 / English）・初期ズーム・異常時デスクトップ通知を変更でき、ウィンドウサイズを変えても画像と 3 ペインがスムーズに追随します。</p>
       </div>
     </div>
 
     <pre><code># 1. Loupe Pro を起動して開きっぱなしにする
 loupe-pro --open
 
-# 2. 普段通り loupe check を流すだけ（自動で Pro へ送信される）
+# 2. 普段通り loupe check や loupe watch を流すだけ（自動で Pro へ送信される）
 loupe check --url http://localhost:8000/admin --dark --mobile --filmstrip</code></pre>
   </section>
 

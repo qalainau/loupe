@@ -18,8 +18,14 @@ loupe check --url http://localhost:8000/admin \
   --email admin@example.com --password secret \
   --out .loupe/after
 
-# Compare baseline vs current captures and render a red-highlighted diff sheet
-loupe diff --base .loupe/before --cur .loupe/after
+# Compare baseline vs current captures and fail CI if any shot differs by >= 1%
+loupe diff --base .loupe/before --cur .loupe/after --fail-on-diff 1.0
+
+# Capture + inline visual diff gate + TLS expiry & TTFB threshold
+loupe check --url https://example.com --read-only --baseline .loupe/before --fail-on-diff 1.0 --max-ttfb-ms 800
+
+# Generate a single self-contained HTML acceptance report (printable to PDF)
+loupe report --in .loupe/latest --base .loupe/before --out acceptance-report.html
 
 # Start stdio MCP server for Claude Code / Codex / Antigravity
 loupe mcp
@@ -70,7 +76,8 @@ When a framework adapter (such as Asaka's `panel.WithLoupe(...)`) serves `GET {p
 ## What Loupe Checks
 
 - Uncaught JavaScript exceptions & console errors
-- HTTP 4xx / 5xx network responses
+- HTTP 4xx / 5xx network responses (with response body snippets & slow API >1500ms capture in `network_issues`)
+- HTTPS TLS certificate expiry (`--tls-warn-days`, default 14d) & page TTFB (`--max-ttfb-ms`)
 - Horizontal overflow (`scrollWidth > clientWidth`)
 - Broken images (`naturalWidth === 0`)
 - Clipped interactive elements outside the viewport
