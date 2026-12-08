@@ -134,6 +134,7 @@
       <span class="pill">MIT CLI + Pro Viewer</span>
     </div>
     <div class="nav-links">
+      <a href="#audience">対応FE/BE</a>
       <a href="#what">Loupeとは</a>
       <a href="#speed">なぜ速いのか</a>
       <a href="#quickstart">3ステップ導入</a>
@@ -175,9 +176,39 @@
     </div>
   </div>
 
+  <!-- AUDIENCE / SUPPORTED STACKS -->
+  <section id="audience" style="margin-bottom:44px;">
+    <h2>0. 対象ユーザー・対応する FE / BE 技術スタック</h2>
+    <p>
+      <strong>ブラウザで開ける Web アプリ（HTTP / HTTPS）なら、フロントエンド・バックエンドの言語やフレームワークを問わずすべてそのまま使えます。</strong>
+      Loupe はアプリ側に SDK やテスト用ライブラリを入れず、外側からローカル Chrome で直接検査するため、Node.js が入っていないプロジェクトでも単一バイナリ 1 本で動きます。
+    </p>
+    <div class="grid-3">
+      <div class="card">
+        <h3>対応フロントエンド（FE）</h3>
+        <p style="margin-bottom:8px;">SPA / SSR / MPA / Canvas 系すべて対応：</p>
+        <p><strong>React / Next.js / Vue / Nuxt / Svelte / Astro / Inertia / Livewire / Blade / HTMX / 素の HTML+CSS / WASM・Canvas</strong></p>
+      </div>
+      <div class="card">
+        <h3>対応バックエンド（BE）</h3>
+        <p style="margin-bottom:8px;">言語非依存（ローカル起動も本番 URL も可）：</p>
+        <p><strong>Laravel（PHP / Go / Rust）/ Rails / Django / FastAPI / Express・Node.js / Go / Rust / 静的サイト（Vercel・Cloudflare・S3 等）</strong></p>
+      </div>
+      <div class="card">
+        <h3>さらに深い自動連携</h3>
+        <p style="margin-bottom:8px;">任意プロトコル <code>/_loupe/manifest.json</code> 対応時：</p>
+        <p><strong>Asaka / Laravel Go + Inertia</strong> などでは全ルート自動発見・想定コンポーネント検証・変更画面だけの <code>--affected</code> 実行まで自動対応。Go テストから直接呼べる <code>loupetest</code> パッケージも同梱。</p>
+      </div>
+    </div>
+    <div class="callout">
+      <strong>特におすすめのユースケース：</strong>
+      ① Claude Code / Codex / Antigravity 等の AI エージェントで UI を高速に修正・検品したい開発者、② 管理画面・業務アプリ・LP を Light / Dark / Mobile で一気に確認したいチーム、③ 複数クライアントの本番サーバを定期監視して PDF 印刷用の検収レポートを出したい受託・運用担当者。
+    </div>
+  </section>
+
   <!-- VIDEO -->
   <section id="video">
-    <h2>1. まずは解説動画（約 1 分 44 秒・日本語音声＆字幕入り）で全体像をつかむ</h2>
+    <h2>1. まずは解説動画（約 1 分 52 秒・日本語音声＆字幕入り）で全体像をつかむ</h2>
     <p>Loupe CLI・複数サーバ監視・検収 HTML レポート・Loupe Pro インスペクタ＆監視ダッシュボードまで、実画面キャプチャと日本語ナレーションで全 7 シーンにまとめました。</p>
     <div class="video-box">
       <video controls preload="metadata" poster="images/loupe-pro-ui.png">

@@ -6,6 +6,15 @@ AI-first visual testing CLI and MCP server for web apps and admin panels (Larave
 
 Single Go binary — no Node.js or Playwright install required. Loupe drives your local Chrome/Chromium directly over CDP to capture multiple routes and viewports in parallel, run deterministic DOM/layout audits, and synthesize a single **Contact Sheet PNG** so coding agents can visually inspect an entire app in one image read.
 
+## Who Is It For? (Supported FE / BE)
+
+**Works with any web app served over HTTP / HTTPS — no SDK or framework lock-in.**
+
+- **Frontend (FE)**: React, Next.js, Vue, Nuxt, Svelte, Astro, Inertia, Livewire, Blade, HTMX, plain HTML/CSS, WASM / Canvas apps
+- **Backend (BE)**: Laravel (PHP / Go / Rust), Rails, Django, FastAPI, Express / Node.js, Go, Rust, or any static site / CDN (Vercel, Cloudflare, S3)
+- **Deeper Framework Integration (Optional)**: Apps serving `/_loupe/manifest.json` (e.g., Asaka / Laravel Go + Inertia) unlock automatic route discovery, component/column contract checks, and `--affected` diff runs; Go apps can also embed `loupetest` directly in `go test`
+- **Best fit**: Developers iterating on UI with AI coding agents (Claude Code, Codex, Antigravity), teams auditing multi-screen admin panels / LPs across Light/Dark/Mobile, and agencies monitoring client servers + generating HTML/PDF acceptance reports
+
 ## Commands
 
 ```bash
