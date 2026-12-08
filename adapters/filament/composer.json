@@ -1,0 +1,16 @@
+{
+    "name": "loupe/filament",
+    "description": "Zero-config Loupe visual testing manifest & Pest/PHPUnit adapter for Filament PHP (v3 / v4)",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "filament/filament": "^3.0|^4.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Loupe\\Filament\\": "src/"
+        }
+    },
+    "minimum-stability": "stable"
+}

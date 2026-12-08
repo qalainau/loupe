@@ -1,0 +1,214 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Loupe\Filament;
+
+use Filament\Panel;
+use ReflectionClass;
+use Throwable;
+
+class ManifestBuilder
+{
+    /**
+     * @param  array<int, array<string, mixed>>  $personas
+     * @param  array<int, array<string, mixed>>  $extraRoutes
+     * @param  array<int, string>  $locales
+     */
+    public function __construct(
+        protected Panel $panel,
+        protected array $personas = [],
+        protected array $extraRoutes = [],
+        protected array $locales = [],
+        protected bool $rtlSupported = false,
+        protected bool $sampleFirstRecord = true,
+    ) {}
+
+    /**
+     * Build the Loupe v1 manifest payload for GET {prefix}/_loupe/manifest.json.
+     *
+     * @return array<string, mixed>
+     */
+    public function build(): array
+    {
+        $prefix = '/' . ltrim((string) $this->panel->getPath(), '/');
+        $prefix = rtrim($prefix, '/');
+        $routes = [];
+
+        // 1. Custom Pages & Dashboard
+        foreach ($this->panel->getPages() as $pageClass) {
+            try {
+                $slug = method_exists($pageClass, 'getSlug') ? (string) $pageClass::getSlug() : '';
+                $path = $slug === '' ? ($prefix === '' ? '/' : $prefix) : $prefix . '/' . ltrim($slug, '/');
+                $isDashboard = $slug === '' || str_ends_with($pageClass, '\\Dashboard');
+                $name = $isDashboard ? 'dashboard' : $this->slugToName($slug);
+
+                $routes[] = [
+                    'name' => $name,
+                    'path' => $path,
+                    'kind' => $isDashboard ? 'dashboard' : 'page',
+                    'hash' => $this->hashClassFiles($pageClass),
+                ];
+            } catch (Throwable) {
+                continue;
+            }
+        }
+
+        // 2. Filament Resources (index, create, optional first-record view/edit)
+        foreach ($this->panel->getResources() as $resourceClass) {
+            try {
+                $slug = (string) $resourceClass::getSlug();
+                $basePath = $prefix . '/' . ltrim($slug, '/');
+                $pages = method_exists($resourceClass, 'getPages') ? $resourceClass::getPages() : [];
+                $hash = $this->hashResourceFiles($resourceClass, $pages);
+                $safe = $this->slugToName($slug);
+
+                $routes[] = [
+                    'name' => $safe . '-index',
+                    'path' => $basePath,
+                    'kind' => 'resource_index',
+                    'resource' => $slug,
+                    'hash' => $hash,
+                ];
+
+                if (isset($pages['create'])) {
+                    $routes[] = [
+                        'name' => $safe . '-create',
+                        'path' => $basePath . '/create',
+                        'kind' => 'resource_create',
+                        'resource' => $slug,
+                        'hash' => $hash,
+                    ];
+                }
+
+                if ($this->sampleFirstRecord && (isset($pages['view']) || isset($pages['edit']))) {
+                    $recordKey = $this->firstRecordKey($resourceClass);
+                    if ($recordKey !== null) {
+                        if (isset($pages['view'])) {
+                            $routes[] = [
+                                'name' => $safe . '-view',
+                                'path' => $basePath . '/' . $recordKey,
+                                'kind' => 'resource_view',
+                                'resource' => $slug,
+                                'hash' => $hash,
+                            ];
+                        }
+                        if (isset($pages['edit'])) {
+                            $routes[] = [
+                                'name' => $safe . '-edit',
+                                'path' => $basePath . '/' . $recordKey . '/edit',
+                                'kind' => 'resource_edit',
+                                'resource' => $slug,
+                                'hash' => $hash,
+                            ];
+                        }
+                    }
+                }
+            } catch (Throwable) {
+                continue;
+            }
+        }
+
+        foreach ($this->extraRoutes as $r) {
+            $routes[] = $r;
+        }
+
+        $manifest = [
+            'version' => '1',
+            'framework' => 'filament',
+            'panel' => $this->panel->getId(),
+            'prefix' => $prefix === '' ? '/' : $prefix,
+            'rtl_supported' => $this->rtlSupported,
+            'assets_hash' => $this->assetsHash(),
+            'routes' => $routes,
+        ];
+
+        if ($this->locales !== []) {
+            $manifest['locales'] = $this->locales;
+        }
+        if ($this->personas !== []) {
+            $manifest['personas'] = $this->personas;
+        }
+
+        return $manifest;
+    }
+
+    protected function firstRecordKey(string $resourceClass): ?string
+    {
+        try {
+            $modelClass = $resourceClass::getModel();
+            $record = $modelClass::query()->first();
+            if ($record === null) {
+                return null;
+            }
+            $key = $record->getRouteKey();
+
+            return $key !== null && $key !== '' ? (string) $key : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Hash the Resource PHP file plus its page classes so `loupe check --affected`
+     * only re-captures resources whose PHP code actually changed.
+     *
+     * @param  array<string, mixed>  $pages
+     */
+    protected function hashResourceFiles(string $resourceClass, array $pages): string
+    {
+        $ctx = hash_init('sha256');
+        $this->feedClassHash($ctx, $resourceClass);
+        foreach ($pages as $pageReg) {
+            if (is_object($pageReg) && method_exists($pageReg, 'getPage')) {
+                $this->feedClassHash($ctx, (string) $pageReg->getPage());
+            }
+        }
+
+        return substr(hash_final($ctx), 0, 16);
+    }
+
+    protected function hashClassFiles(string $className): string
+    {
+        $ctx = hash_init('sha256');
+        $this->feedClassHash($ctx, $className);
+
+        return substr(hash_final($ctx), 0, 16);
+    }
+
+    protected function feedClassHash(\HashContext $ctx, string $className): void
+    {
+        try {
+            $ref = new ReflectionClass($className);
+            $file = $ref->getFileName();
+            if (is_string($file) && is_file($file)) {
+                hash_update_file($ctx, $file);
+            }
+        } catch (Throwable) {
+            hash_update($ctx, $className);
+        }
+    }
+
+    protected function assetsHash(): string
+    {
+        $candidates = [
+            public_path('build/manifest.json'),
+            public_path('css/filament/filament/app.css'),
+        ];
+        $ctx = hash_init('sha256');
+        $found = false;
+        foreach ($candidates as $path) {
+            if (is_file($path)) {
+                hash_update_file($ctx, $path);
+                $found = true;
+            }
+        }
+
+        return $found ? substr(hash_final($ctx), 0, 16) : '';
+    }
+
+    protected function slugToName(string $slug): string
+    {
+        return trim((string) preg_replace('/[^a-zA-Z0-9_-]+/', '-', $slug), '-') ?: 'page';
+    }
+}
