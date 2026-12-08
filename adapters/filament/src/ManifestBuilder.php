@@ -38,7 +38,7 @@ class ManifestBuilder
         // 1. Custom Pages & Dashboard
         foreach ($this->panel->getPages() as $pageClass) {
             try {
-                $slug = method_exists($pageClass, 'getSlug') ? (string) $pageClass::getSlug() : '';
+                $slug = method_exists($pageClass, 'getSlug') ? (string) $pageClass::getSlug($this->panel) : '';
                 $path = $slug === '' ? ($prefix === '' ? '/' : $prefix) : $prefix . '/' . ltrim($slug, '/');
                 $isDashboard = $slug === '' || str_ends_with($pageClass, '\\Dashboard');
                 $name = $isDashboard ? 'dashboard' : $this->slugToName($slug);
@@ -54,10 +54,10 @@ class ManifestBuilder
             }
         }
 
-        // 2. Filament Resources (index, create, optional first-record view/edit)
+        // 2. Filament v5 Resources (index, create, optional first-record view/edit)
         foreach ($this->panel->getResources() as $resourceClass) {
             try {
-                $slug = (string) $resourceClass::getSlug();
+                $slug = (string) $resourceClass::getSlug($this->panel);
                 $basePath = $prefix . '/' . ltrim($slug, '/');
                 $pages = method_exists($resourceClass, 'getPages') ? $resourceClass::getPages() : [];
                 $hash = $this->hashResourceFiles($resourceClass, $pages);
