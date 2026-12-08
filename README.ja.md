@@ -12,7 +12,7 @@ Web アプリや管理画面（Laravel Go / Asaka / Filament / Inertia / React �
 
 - **対応フロントエンド（FE）**：React / Next.js / Vue / Nuxt / Svelte / Astro / Inertia / Livewire / Blade / HTMX / 素の HTML+CSS / WASM・Canvas
 - **対応バックエンド（BE）**：Laravel（PHP / Go / Rust）/ Rails / Django / FastAPI / Express・Node.js / Go / Rust / 静的サイト（Vercel・Cloudflare・S3 等）
-- **さらに深い自動連携**：Asaka / Laravel Go + Inertia など `/_loupe/manifest.json` を返せる構成では、ルート自動発見・想定コンポーネント検証・`--affected` 差分実行まで自動対応（Go プロジェクトからは `loupetest` で直接呼び出し可能）
+- **さらに深い自動連携**：`/_loupe/manifest.json` は言語非依存の HTTP JSON プロトコルなので、**Laravel PHP / Filament PHP・Asaka・Laravel Go・Rails などどの BE でも** 1 エンドポイント返すだけで全ルート自動発見・ロール別検証・`--affected` 差分実行に対応します（マニフェスト無しでもサイドバー自動巡回＋`filament.*` 未翻訳キー検知が標準動作。Go プロジェクトは `loupetest` でも直接呼び出し可能）
 - **特におすすめ**：AI エージェント（Claude Code / Codex / Antigravity）で UI を直す開発者、管理画面・業務アプリ・LP を Light/Dark/Mobile で一括検品したい方、複数本番サーバを定期監視＋検収 HTML レポートを出したい方
 
 ## 主なコマンド

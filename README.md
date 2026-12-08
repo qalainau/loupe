@@ -12,7 +12,7 @@ Single Go binary — no Node.js or Playwright install required. Loupe drives you
 
 - **Frontend (FE)**: React, Next.js, Vue, Nuxt, Svelte, Astro, Inertia, Livewire, Blade, HTMX, plain HTML/CSS, WASM / Canvas apps
 - **Backend (BE)**: Laravel (PHP / Go / Rust), Rails, Django, FastAPI, Express / Node.js, Go, Rust, or any static site / CDN (Vercel, Cloudflare, S3)
-- **Deeper Framework Integration (Optional)**: Apps serving `/_loupe/manifest.json` (e.g., Asaka / Laravel Go + Inertia) unlock automatic route discovery, component/column contract checks, and `--affected` diff runs; Go apps can also embed `loupetest` directly in `go test`
+- **Deeper Framework Integration (Optional)**: `/_loupe/manifest.json` is a plain HTTP JSON contract — **Laravel PHP / Filament PHP, Asaka, Laravel Go, Rails, or any backend** can expose it to unlock automatic route discovery, contract checks, and `--affected` diff runs (even without a manifest, sidebar auto-discovery and `filament.*` / `asaka.*` untranslated-key checks work out of the box; Go apps can also embed `loupetest` directly in `go test`)
 - **Best fit**: Developers iterating on UI with AI coding agents (Claude Code, Codex, Antigravity), teams auditing multi-screen admin panels / LPs across Light/Dark/Mobile, and agencies monitoring client servers + generating HTML/PDF acceptance reports
 
 ## Commands
