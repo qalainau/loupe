@@ -2,6 +2,16 @@
 
 Zero-config `/_loupe/manifest.json` engine for **Ruby on Rails 7 / 8**.
 
+## Install
+
+In `Gemfile`:
+
+```ruby
+group :development, :test do
+  gem "loupe-rails"
+end
+```
+
 ## Setup (1 line)
 
 In `config/routes.rb`:
