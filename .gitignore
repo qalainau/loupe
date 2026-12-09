@@ -1,6 +1,10 @@
-.loupe/
+./loupe
+__pycache__/
+*.pyc/
 *.png
 !docs/*.png
 !docs/images/*.png
-loupe
+/loupe
+__pycache__/
+*.pyc
 .DS_Store
