@@ -641,9 +641,39 @@ func screenshotNames(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Reused output directories can contain PNGs from earlier runs. A capture
+	// report identifies the current inventory; plain PNG directories still work.
+	var captured map[string]bool
+	raw, err := os.ReadFile(filepath.Join(dir, "report.json"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err == nil {
+		var rep Report
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			return nil, fmt.Errorf("decode report.json: %w", err)
+		}
+		if rep.RunID != "" {
+			captured = make(map[string]bool)
+			add := func(path string) {
+				if path != "" {
+					captured[filepath.Base(strings.ReplaceAll(path, `\`, "/"))] = true
+				}
+			}
+			for _, shot := range rep.Shots {
+				add(shot.ImagePath)
+				for _, step := range shot.Steps {
+					add(step.SnapPath)
+				}
+			}
+		}
+	}
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
+		if captured != nil && !captured[name] {
+			continue
+		}
 		if !entry.IsDir() && strings.HasSuffix(name, ".png") && name != "contact-sheet.png" && name != "diff-sheet.png" {
 			names = append(names, name)
 		}

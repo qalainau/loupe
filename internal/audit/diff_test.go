@@ -47,3 +47,21 @@ func TestDiffDirsRequiresCaptureDirectories(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenshotNamesIgnorePreviousRunIncludingSteps(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"current.png", "current-step.png", "old.png", "old-step.png"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The capture directory may have been copied from another machine.
+	raw := `{"run_id":"latest","shots":[{"image_path":"/original/current.png","steps":[{"snap_path":"/original/current-step.png"}]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "report.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	names, err := screenshotNames(dir)
+	if err != nil || !slices.Equal(names, []string{"current-step.png", "current.png"}) {
+		t.Fatalf("got %v, %v", names, err)
+	}
+}
