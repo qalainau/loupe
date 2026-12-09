@@ -1,0 +1,15 @@
+{
+  "name": "@loupe/next",
+  "version": "0.1.0",
+  "description": "Zero-config Loupe visual testing manifest adapter for Next.js (App Router & Pages Router)",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  }
+}

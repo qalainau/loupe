@@ -1,0 +1,15 @@
+{
+  "name": "@loupe/nuxt",
+  "version": "0.1.0",
+  "description": "Zero-config Loupe visual testing manifest adapter for Nuxt 3 / 4",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  }
+}

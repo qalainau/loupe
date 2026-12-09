@@ -1,0 +1,23 @@
+{
+    "name": "loupe/laravel",
+    "description": "Zero-config Loupe visual testing manifest adapter for Laravel PHP (Inertia, Livewire, Blade)",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "illuminate/support": "^11.0|^12.0|^13.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Loupe\\Laravel\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Loupe\\Laravel\\LoupeServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}
