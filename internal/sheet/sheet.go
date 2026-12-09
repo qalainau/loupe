@@ -179,7 +179,7 @@ func CompareImages(name string, baseImg, curImg image.Image, thresholdPct float6
 	}
 	return DiffResult{
 		Name:          name,
-		Changed:       sizeMismatch || pct > thresholdPct,
+		Changed:       sizeMismatch || (changed > 0 && pct >= thresholdPct),
 		ChangedPixels: changed,
 		TotalPixels:   total,
 		DiffPercent:   pct,

@@ -567,46 +567,56 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 	return status, issues
 }
 
-// filterAffectedRoutes keeps only routes whose schema hash changed since the last run
-// (or all routes if assets_hash changed or no previous hash cache exists).
 type hashCache struct {
 	AssetsHash string            `json:"assets_hash"`
-	Routes     map[string]string `json:"routes"`
+	// Older caches used "routes" and included hashes for failed and untested pages.
+	VerifiedRoutes map[string]string `json:"verified_routes"`
 }
 
-func filterAffectedRoutes(m *manifest.Manifest, cachePath string) ([]manifest.Route, func()) {
+func filterAffectedRoutes(m *manifest.Manifest, cachePath string) ([]manifest.Route, func([]ShotResult) error) {
 	var prev hashCache
 	if raw, err := os.ReadFile(cachePath); err == nil {
 		_ = json.Unmarshal(raw, &prev)
 	}
-	next := hashCache{
-		AssetsHash: m.AssetsHash,
-		Routes:     make(map[string]string, len(m.Routes)),
-	}
-	for _, r := range m.Routes {
-		if r.Hash != "" {
-			next.Routes[r.Name] = r.Hash
-		}
-	}
-	saveFn := func() {
-		_ = os.MkdirAll(filepath.Dir(cachePath), 0o755)
-		if b, err := json.MarshalIndent(next, "", "  "); err == nil {
-			_ = os.WriteFile(cachePath, b, 0o644)
-		}
-	}
-
-	// If no previous cache or frontend assets changed, run all routes.
-	if len(prev.Routes) == 0 || (m.AssetsHash != "" && prev.AssetsHash != m.AssetsHash) {
-		return m.Routes, saveFn
-	}
-
+	next := hashCache{AssetsHash: m.AssetsHash, VerifiedRoutes: make(map[string]string)}
+	hashes := make(map[string]string, len(m.Routes))
 	var affected []manifest.Route
 	for _, r := range m.Routes {
-		if r.Hash == "" || prev.Routes[r.Name] != r.Hash {
+		hashes[r.Name] = r.Hash
+		if r.Hash != "" && m.AssetsHash == prev.AssetsHash && prev.VerifiedRoutes[r.Name] == r.Hash {
+			next.VerifiedRoutes[r.Name] = r.Hash
+		} else {
 			affected = append(affected, r)
 		}
 	}
-	return affected, saveFn
+
+	save := func(shots []ShotResult) error {
+		// A route is verified only if every captured variant and persona passed or warned.
+		failed := make(map[string]bool)
+		for _, shot := range shots {
+			name := shot.Spec.manifestRoute
+			failed[name] = failed[name] || (shot.Status != "PASS" && shot.Status != "WARN")
+		}
+		for name, hasFailure := range failed {
+			if !hasFailure && hashes[name] != "" {
+				next.VerifiedRoutes[name] = hashes[name]
+			}
+		}
+		f, err := os.CreateTemp(filepath.Dir(cachePath), ".manifest-hashes-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if err := json.NewEncoder(f).Encode(next); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		return os.Rename(f.Name(), cachePath)
+	}
+	return affected, save
 }
 
 // tryInertiaNavigate attempts an in-page Inertia SPA link click for targetURL to avoid full HTML/JS reload.

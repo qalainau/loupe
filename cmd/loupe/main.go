@@ -147,7 +147,7 @@ func runCheck(args []string) error {
 	fs.StringVar(&opts.ManifestURL, "manifest", "", "Optional explicit Loupe manifest URL")
 	fs.StringVar(&opts.Resource, "resource", "", "Target resource slug (empty = auto-discover)")
 	fs.BoolVar(&opts.All, "all", false, "Capture all routes from manifest or sidebar")
-	fs.BoolVar(&opts.Affected, "affected", false, "Only capture manifest routes whose schema hash changed since last run")
+	fs.BoolVar(&opts.Affected, "affected", false, "Capture changed, untested, or previously failed manifest routes")
 	fs.BoolVar(&opts.ReadOnly, "read-only", false, "Production safety guard: block POST/PUT/PATCH/DELETE requests during capture")
 	fs.BoolVar(&opts.SessionCache, "session-cache", true, "Cache login session cookies in .loupe/sessions/ (0600)")
 	fs.BoolVar(&opts.Snapshots, "snapshots", false, "Always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)")

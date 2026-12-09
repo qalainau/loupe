@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -72,7 +73,12 @@ func TestFilterAffectedRoutes(t *testing.T) {
 	if len(r1) != 2 {
 		t.Fatalf("first run expected 2 routes, got %d", len(r1))
 	}
-	save1()
+	if err := save1([]ShotResult{
+		{Spec: ShotSpec{manifestRoute: "orders-index"}, Status: "PASS"},
+		{Spec: ShotSpec{manifestRoute: "customers-index"}, Status: "WARN"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Second run unchanged: 0 routes affected
 	r2, _ := filterAffectedRoutes(m1, cache)
@@ -91,5 +97,44 @@ func TestFilterAffectedRoutes(t *testing.T) {
 	r3, _ := filterAffectedRoutes(m3, cache)
 	if len(r3) != 1 || r3[0].Name != "orders-index" {
 		t.Fatalf("expected only orders-index, got %+v", r3)
+	}
+}
+
+func TestAffectedRetriesFailedVariantsAndUntestedRoutes(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "hashes.json")
+	m := &manifest.Manifest{Routes: []manifest.Route{
+		{Name: "orders", Hash: "one"}, {Name: "skipped", Hash: "two"},
+	}}
+	specs := buildSpecsFromManifest("http://example.test", m, Options{Mobile: true})
+	_, save := filterAffectedRoutes(m, cache)
+	if err := save([]ShotResult{
+		{Spec: specs[1], Status: "FAIL"}, {Spec: specs[0], Status: "PASS"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retry, save := filterAffectedRoutes(m, cache)
+	if len(retry) != 2 {
+		t.Fatalf("expected failed and untested routes, got %v", retry)
+	}
+	if err := save([]ShotResult{
+		{Spec: specs[0], Status: "PASS"}, {Spec: specs[1], Status: "PASS"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ = filterAffectedRoutes(m, cache)
+	if len(retry) != 1 || retry[0].Name != "skipped" {
+		t.Fatalf("expected only the untested route, got %v", retry)
+	}
+}
+
+func TestAffectedRechecksLegacyCache(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "hashes.json")
+	if err := os.WriteFile(cache, []byte(`{"assets_hash":"a","routes":{"orders":"one"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{AssetsHash: "a", Routes: []manifest.Route{{Name: "orders", Hash: "one"}}}
+	affected, _ := filterAffectedRoutes(m, cache)
+	if len(affected) != 1 {
+		t.Fatal("legacy cache cannot confirm a successful capture")
 	}
 }

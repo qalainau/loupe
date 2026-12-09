@@ -79,6 +79,7 @@ type CookieSpec struct {
 
 // ShotSpec describes a single viewport/theme/persona capture target.
 type ShotSpec struct {
+	manifestRoute   string
 	Name            string            `json:"name"`
 	URL             string            `json:"url"`
 	Width           int               `json:"width"`
@@ -277,6 +278,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		framework = ""
 		shots     []ShotResult
 		specs     []ShotSpec
+		saveHashes func([]ShotResult) error
 	)
 
 	if len(opts.RouteSpecs) > 0 {
@@ -311,7 +313,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if m != nil {
 			mode = "manifest"
 			framework = m.Framework
-			var saveHashes func()
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
 				affectedRoutes, saveHashes = filterAffectedRoutes(m, filepath.Join(filepath.Dir(opts.OutDir), "manifest-hashes.json"))
@@ -320,9 +321,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				m = &mCopy
 			}
 			specs = buildSpecsFromManifest(baseURL, m, opts)
-			if saveHashes != nil {
-				defer saveHashes()
-			}
 		} else {
 			// Generic auto-discovery fallback
 			dashSpec := ShotSpec{Name: "home", URL: baseURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
@@ -482,6 +480,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if err := os.WriteFile(filepath.Join(opts.OutDir, "report.json"), raw, 0o644); err != nil {
 		return nil, err
 	}
+	if saveHashes != nil {
+		if err := saveHashes(shots); err != nil {
+			return nil, fmt.Errorf("save manifest hashes: %w", err)
+		}
+	}
 	ingest.Send(rep, opts.ViewerURL)
 	return rep, nil
 }
@@ -548,6 +551,7 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 			}
 
 			baseSpec := ShotSpec{
+				manifestRoute:   r.Name,
 				Name:            baseName,
 				URL:             fullURL,
 				Width:           1440,

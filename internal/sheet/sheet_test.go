@@ -49,3 +49,15 @@ func TestWriteContactSheet(t *testing.T) {
 		t.Fatalf("WriteContactSheet: %v", err)
 	}
 }
+
+func TestCompareImagesInclusiveThreshold(t *testing.T) {
+	base := solidImage(10, 10, color.RGBA{A: 255})
+	cur := solidImage(10, 10, color.RGBA{A: 255})
+	if CompareImages("same", base, cur, 0).Changed {
+		t.Fatal("identical images marked as changed at zero threshold")
+	}
+	cur.SetRGBA(0, 0, color.RGBA{R: 255, A: 255})
+	if !CompareImages("boundary", base, cur, 1).Changed || CompareImages("below", base, cur, 1.01).Changed {
+		t.Fatal("one changed pixel out of 100 must meet 1% but not 1.01%")
+	}
+}
