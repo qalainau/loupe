@@ -1,6 +1,6 @@
 {
   "name": "loupe-nuxt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-config Loupe visual testing manifest adapter for Nuxt 3 / 4",
   "homepage": "https://warpui.com/loupe",
   "repository": {

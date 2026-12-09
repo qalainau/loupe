@@ -20,7 +20,7 @@ Single Go binary — no Node.js or Playwright install required. Loupe drives you
 Running check with --url discovers visible text inputs in Chrome, then verifies typing, deleting one character, retyping, and standard constraints in an isolated offline replay. Input verification results are written to shots[].inputs in report.json.
 
 ```bash
-go install github.com/qalainau/loupe/cmd/loupe@main
+go install github.com/qalainau/loupe/cmd/loupe@v0.2.0
 loupe check --url http://localhost:8000/application
 ```
 
@@ -53,10 +53,10 @@ Generated YAML drives the real application, so run validate and check in a test 
 
 For automation, pass an executable path to --ai-command. It receives the context JSON on stdin and writes the scenario JSON to stdout.
 
-To use field definitions, install the adapter's dev-main in your local Filament v5 app, register LoupePlugin in your PanelProvider, and pass the panel URL and --route to generate. Earlier releases do not include form metadata even if the plugin is already registered.
+To use field definitions, install the adapter's 0.2 release in your local Filament v5 app, register LoupePlugin in your PanelProvider, and pass the panel URL and --route to generate. Earlier releases do not include form metadata even if the plugin is already registered.
 
 ```bash
-composer require --dev qalainau/loupe-filament:dev-main
+composer require --dev qalainau/loupe-filament:^0.2
 ```
 
 ```php

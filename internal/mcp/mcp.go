@@ -74,7 +74,7 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "loupe", "version": "0.1.0"},
+				"serverInfo":      map[string]any{"name": "loupe", "version": "0.2.0"},
 			},
 		}
 	case "tools/list":

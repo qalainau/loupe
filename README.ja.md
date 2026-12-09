@@ -20,7 +20,7 @@ Web アプリや管理画面（Laravel Go / Asaka / Filament / Inertia / React �
 check を --url 付きで実行すると、Chrome で表示可能なテキスト入力を見つけ、隔離されたオフライン再生で入力・一文字削除・再入力と標準の制約を確かめます。入力検証の結果は report.json の shots[].inputs に記録されます。
 
 ```bash
-go install github.com/qalainau/loupe/cmd/loupe@main
+go install github.com/qalainau/loupe/cmd/loupe@v0.2.0
 loupe check --url http://localhost:8000/application
 ```
 
@@ -53,10 +53,10 @@ loupe check --config journeys.yaml
 
 自動化時は --ai-command に実行ファイルのパスを指定できます。標準入力からコンテキスト JSON を受け取り、標準出力へシナリオ JSON を出力します。
 
-フィールド定義を使うには、ローカル開発環境の Filament v5 アプリにアダプターの dev-main を入れ、PanelProvider に LoupePlugin を登録したうえで、generate にパネル URL と --route を指定します。すでに登録済みでも古いリリースにはフォームメタデータが含まれません。
+フィールド定義を使うには、ローカル開発環境の Filament v5 アプリにアダプターの 0.2 系 を入れ、PanelProvider に LoupePlugin を登録したうえで、generate にパネル URL と --route を指定します。すでに登録済みでも古いリリースにはフォームメタデータが含まれません。
 
 ```bash
-composer require --dev qalainau/loupe-filament:dev-main
+composer require --dev qalainau/loupe-filament:^0.2
 ```
 
 ```php
