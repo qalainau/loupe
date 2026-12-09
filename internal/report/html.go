@@ -16,12 +16,12 @@ import (
 
 // Options configures standalone HTML acceptance report generation.
 type Options struct {
-	InDir    string // Loupe output directory containing report.json + PNGs
-	BaseDir  string // Optional baseline directory to compute and embed Before/After diff images
-	OutPath  string // Output HTML file path (default <in>/acceptance-report.html)
-	Title    string // Custom report title
-	Lang     string // "ja" (default) or "en"
-	DiffPct  float64
+	InDir   string // Loupe output directory containing report.json + PNGs
+	BaseDir string // Optional baseline directory to compute and embed Before/After diff images
+	OutPath string // Output HTML file path (default <in>/acceptance-report.html)
+	Title   string // Custom report title
+	Lang    string // "ja" (default) or "en"
+	DiffPct float64
 }
 
 type shotView struct {
@@ -42,14 +42,15 @@ type shotView struct {
 }
 
 type pageData struct {
-	Lang        string
-	IsJA        bool
-	Title       string
-	GeneratedAt string
-	Report      *audit.Report
-	HasBase     bool
-	DiffChanged int
-	Shots       []shotView
+	Lang           string
+	IsJA           bool
+	Title          string
+	GeneratedAt    string
+	Report         *audit.Report
+	HasBase        bool
+	DiffChanged    int
+	Added, Missing []string
+	Shots          []shotView
 }
 
 // GenerateHTML builds a single self-contained HTML acceptance report (printable to PDF).
@@ -72,27 +73,35 @@ func GenerateHTML(opts Options) (string, error) {
 		changed bool
 	}
 	diffChanged := 0
+	var added, missing []string
 	if opts.BaseDir != "" {
-		diffOut := filepath.Join(opts.InDir, "_report_diff")
+		diffOut, err := os.MkdirTemp(opts.InDir, "_report_diff-")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(diffOut)
 		thresh := opts.DiffPct
 		if thresh <= 0 {
 			thresh = 0.05
 		}
-		if drep, derr := audit.DiffDirs(opts.BaseDir, opts.InDir, diffOut, thresh); derr == nil && drep != nil {
-			diffChanged = drep.Changed
-			diffMap = make(map[string]struct {
+		drep, err := audit.DiffDirs(opts.BaseDir, opts.InDir, diffOut, thresh)
+		if err != nil {
+			return "", fmt.Errorf("baseline diff: %w", err)
+		}
+		added, missing = drep.Added, drep.Missing
+
+		diffChanged = drep.Changed + len(added) + len(missing)
+		diffMap = make(map[string]struct {
+			path    string
+			pct     float64
+			changed bool
+		}, len(drep.Results))
+		for _, r := range drep.Results {
+			diffMap[r.Name] = struct {
 				path    string
 				pct     float64
 				changed bool
-			}, len(drep.Results))
-			for _, r := range drep.Results {
-				diffMap[r.Name] = struct {
-					path    string
-					pct     float64
-					changed bool
-				}{path: r.DiffImagePath, pct: r.DiffPercent, changed: r.Changed}
-			}
-			defer os.RemoveAll(diffOut)
+			}{path: r.DiffImagePath, pct: r.DiffPercent, changed: r.Changed}
 		}
 	}
 
@@ -160,7 +169,8 @@ func GenerateHTML(opts Options) (string, error) {
 		Report:      &rep,
 		HasBase:     opts.BaseDir != "",
 		DiffChanged: diffChanged,
-		Shots:       shots,
+		Added:       added, Missing: missing,
+		Shots: shots,
 	}
 
 	tmpl, err := template.New("report").Parse(reportHTMLTemplate)
@@ -252,6 +262,8 @@ const reportHTMLTemplate = `<!doctype html>
       <div class="stat"><div class="num c-warn">{{.Report.Summary.Warn}}</div><div class="lbl">WARN</div></div>
       <div class="stat"><div class="num c-fail">{{.Report.Summary.Fail}}</div><div class="lbl">FAIL</div></div>
       {{if .HasBase}}<div class="stat"><div class="num">{{.DiffChanged}}</div><div class="lbl">{{if .IsJA}}差分あり{{else}}Visual Diffs{{end}}</div></div>{{end}}
+      {{if .Added}}<div class="stat">{{if .IsJA}}追加{{else}}Added{{end}}<ul>{{range .Added}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+      {{if .Missing}}<div class="stat">{{if .IsJA}}欠落{{else}}Missing{{end}}<ul>{{range .Missing}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
     </div>
   </div>
 

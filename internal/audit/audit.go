@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -174,6 +175,8 @@ type DiffReport struct {
 	DiffSheet   string             `json:"diff_sheet,omitempty"`
 	Changed     int                `json:"changed"`
 	Unchanged   int                `json:"unchanged"`
+	Added       []string           `json:"added,omitempty"`
+	Missing     []string           `json:"missing,omitempty"`
 	Results     []sheet.DiffResult `json:"results"`
 }
 
@@ -590,36 +593,72 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 	return specs
 }
 
-// DiffDirs compares matching PNG screenshots between baselineDir and currentDir.
+// FailsAt applies an enabled CLI threshold to pixel changes and capture inventory changes.
+func (r *DiffReport) FailsAt(percent float64) bool {
+	if percent <= 0 {
+		return false
+	}
+	if len(r.Added) > 0 || len(r.Missing) > 0 {
+		return true
+	}
+	for _, result := range r.Results {
+		if result.DiffPercent >= percent {
+			return true
+		}
+	}
+	return false
+}
+
+// screenshotNames returns sorted names, excluding generated sheets.
+func screenshotNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasSuffix(name, ".png") && name != "contact-sheet.png" && name != "diff-sheet.png" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// DiffDirs compares matching PNGs and reports screenshot filenames unique to either directory.
 func DiffDirs(baselineDir, currentDir, outDir string, thresholdPct float64) (*DiffReport, error) {
+	baseNames, err := screenshotNames(baselineDir)
+	if err != nil {
+		return nil, fmt.Errorf("read baseline: %w", err)
+	}
+	curNames, err := screenshotNames(currentDir)
+	if err != nil {
+		return nil, fmt.Errorf("read current capture: %w", err)
+	}
+	if len(baseNames)+len(curNames) == 0 {
+		return nil, fmt.Errorf("no screenshot PNGs in %q or %q", baselineDir, currentDir)
+	}
 	if outDir == "" {
 		outDir = filepath.Join(currentDir, "diff")
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, err
 	}
-
-	entries, err := os.ReadDir(currentDir)
-	if err != nil {
-		return nil, err
-	}
-
-	rep := &DiffReport{
-		BaselineDir: baselineDir,
-		CurrentDir:  currentDir,
-	}
+	rep := &DiffReport{BaselineDir: baselineDir, CurrentDir: currentDir}
 	var diffTiles []sheet.Tile
-
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".png") || e.Name() == "contact-sheet.png" || e.Name() == "diff-sheet.png" {
+	for _, file := range baseNames {
+		if _, found := slices.BinarySearch(curNames, file); !found {
+			rep.Missing = append(rep.Missing, file)
+		}
+	}
+	for _, file := range curNames {
+		if _, found := slices.BinarySearch(baseNames, file); !found {
+			rep.Added = append(rep.Added, file)
 			continue
 		}
-		basePath := filepath.Join(baselineDir, e.Name())
-		if _, err := os.Stat(basePath); err != nil {
-			continue
-		}
-		curPath := filepath.Join(currentDir, e.Name())
-		name := strings.TrimSuffix(e.Name(), ".png")
+		basePath := filepath.Join(baselineDir, file)
+		curPath := filepath.Join(currentDir, file)
+		name := strings.TrimSuffix(file, ".png")
 		diffPath := filepath.Join(outDir, name+"-diff.png")
 
 		res, err := sheet.ComparePNG(name, basePath, curPath, diffPath, thresholdPct)
@@ -647,8 +686,13 @@ func DiffDirs(baselineDir, currentDir, outDir string, thresholdPct float64) (*Di
 		rep.DiffSheet = sheetPath
 	}
 
-	raw, _ := json.MarshalIndent(rep, "", "  ")
-	_ = os.WriteFile(filepath.Join(outDir, "diff-report.json"), raw, 0o644)
+	raw, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "diff-report.json"), raw, 0o644); err != nil {
+		return nil, err
+	}
 	return rep, nil
 }
 
