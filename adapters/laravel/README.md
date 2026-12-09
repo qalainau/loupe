@@ -6,6 +6,12 @@ Zero-config `/_loupe/manifest.json` adapter for **Laravel PHP** (Inertia, Livewi
 - Automatically enabled only in `local` and `testing` environments (404 in production)
 - Discovers GET routes automatically and hashes controller files + `public/build/manifest.json` for `loupe check --affected`
 
+## Install
+
+```bash
+composer require --dev qalainau/loupe-laravel
+```
+
 ## Usage
 
 ```bash

@@ -2,6 +2,12 @@
 
 Zero-config `/_loupe/manifest.json` adapter for **Next.js** (App Router & Pages Router).
 
+## Install
+
+```bash
+npm install -D loupe-next
+```
+
 ## Setup (2 lines — App Router)
 
 Create `app/_loupe/manifest.json/route.ts`:

@@ -110,14 +110,14 @@ suite.Run()
 
 各フレームワーク向けアダプタが `GET {prefix}/_loupe/manifest.json` を返すと、Loupe は自動でマニフェストモードに切り替わり、全ルート自動発見・`--affected` 差分実行・契約検証を行います（いずれも本番環境では自動で 404 無効化）：
 
-| フレームワーク | アダプタ | 導入（1〜2 行） |
+| フレームワーク | インストール | 導入（1〜2 行） |
 |---|---|---|
-| **Filament PHP v5** | [`adapters/filament`](adapters/filament/README.md) (`qalainau/loupe-filament`) | `$panel->plugin(LoupePlugin::make())` |
-| **Laravel PHP**（Inertia / Livewire / Blade） | [`adapters/laravel`](adapters/laravel/README.md) (`qalainau/loupe-laravel`) | `LoupeServiceProvider` 自動登録 |
-| **Next.js**（App / Pages Router） | [`adapters/nextjs`](adapters/nextjs/README.md) (`loupe-next`) | `export const GET = createLoupeManifestHandler()` |
-| **Nuxt 3 / 4** | [`adapters/nuxt`](adapters/nuxt/README.md) (`loupe-nuxt`) | `export default defineEventHandler(createLoupeNuxtHandler())` |
-| **Ruby on Rails 7 / 8** | [`adapters/rails`](adapters/rails/README.md) (`loupe-rails`) | `mount Loupe::Rails::Engine => "/_loupe"` |
-| **Django 4 / 5** | [`adapters/django`](adapters/django/README.md) (`loupe-django`) | `path("_loupe/", include("loupe_django.urls"))` |
+| **Filament PHP v5** | `composer require --dev qalainau/loupe-filament`（[Packagist](https://packagist.org/packages/qalainau/loupe-filament)） | `$panel->plugin(LoupePlugin::make())` |
+| **Laravel PHP**（Inertia / Livewire / Blade） | `composer require --dev qalainau/loupe-laravel`（[Packagist](https://packagist.org/packages/qalainau/loupe-laravel)） | `LoupeServiceProvider` 自動登録 |
+| **Next.js**（App / Pages Router） | `npm install -D loupe-next`（[npm](https://www.npmjs.com/package/loupe-next)） | `export const GET = createLoupeManifestHandler()` |
+| **Nuxt 3 / 4** | `npm install -D loupe-nuxt`（[npm](https://www.npmjs.com/package/loupe-nuxt)） | `export default defineEventHandler(createLoupeNuxtHandler())` |
+| **Ruby on Rails 7 / 8** | [`adapters/rails`](adapters/rails/README.md)（`loupe-rails`） | `mount Loupe::Rails::Engine => "/_loupe"` |
+| **Django 4 / 5** | [`adapters/django`](adapters/django/README.md)（`loupe-django`） | `path("_loupe/", include("loupe_django.urls"))` |
 | **Asaka / Laravel Go** | 本体内蔵（`panel.WithLoupe(...)`）＋[`loupetest`](loupetest/) | `panel.WithLoupe(...)` 1 行 |
 
 マニフェストモードでは以下を追加検証します：
@@ -142,8 +142,4 @@ suite.Run()
 
 ## 画像・動画付き完全ガイド
 
-実測ベンチマーク・実キャプチャ画像・1080p 解説動画つきの完全ガイドは [docs/guide.html](docs/guide.html) をブラウザで開いてご覧ください。
-
-```bash
-open docs/guide.html
-```
+実測ベンチマーク・実キャプチャ画像・1080p 解説動画つきの完全ガイドは [https://warpui.com/loupe](https://warpui.com/loupe) をご覧ください。

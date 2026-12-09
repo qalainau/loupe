@@ -77,12 +77,12 @@ suite.Run()
 
 When a framework adapter serves `GET {prefix}/_loupe/manifest.json`, Loupe automatically switches to manifest mode for route discovery, contract checks, and `--affected` incremental runs:
 
-| Framework | Adapter | Setup |
+| Framework | Install | Setup |
 |---|---|---|
-| **Filament PHP v5** | [`adapters/filament`](adapters/filament/README.md) (`qalainau/loupe-filament`) | `$panel->plugin(LoupePlugin::make())` |
-| **Laravel PHP** (Inertia / Livewire / Blade) | [`adapters/laravel`](adapters/laravel/README.md) (`qalainau/loupe-laravel`) | Auto-discovered `LoupeServiceProvider` |
-| **Next.js** (App & Pages Router) | [`adapters/nextjs`](adapters/nextjs/README.md) (`loupe-next`) | `export const GET = createLoupeManifestHandler()` |
-| **Nuxt 3 / 4** | [`adapters/nuxt`](adapters/nuxt/README.md) (`loupe-nuxt`) | `export default defineEventHandler(createLoupeNuxtHandler())` |
+| **Filament PHP v5** | `composer require --dev qalainau/loupe-filament` ([Packagist](https://packagist.org/packages/qalainau/loupe-filament)) | `$panel->plugin(LoupePlugin::make())` |
+| **Laravel PHP** (Inertia / Livewire / Blade) | `composer require --dev qalainau/loupe-laravel` ([Packagist](https://packagist.org/packages/qalainau/loupe-laravel)) | Auto-discovered `LoupeServiceProvider` |
+| **Next.js** (App & Pages Router) | `npm install -D loupe-next` ([npm](https://www.npmjs.com/package/loupe-next)) | `export const GET = createLoupeManifestHandler()` |
+| **Nuxt 3 / 4** | `npm install -D loupe-nuxt` ([npm](https://www.npmjs.com/package/loupe-nuxt)) | `export default defineEventHandler(createLoupeNuxtHandler())` |
 | **Ruby on Rails 7 / 8** | [`adapters/rails`](adapters/rails/README.md) (`loupe-rails`) | `mount Loupe::Rails::Engine => "/_loupe"` |
 | **Django 4 / 5** | [`adapters/django`](adapters/django/README.md) (`loupe-django`) | `path("_loupe/", include("loupe_django.urls"))` |
 | **Asaka / Laravel Go** | Built-in (`panel.WithLoupe(...)`) + [`loupetest`](loupetest/) | 1-line `panel.WithLoupe(...)` |

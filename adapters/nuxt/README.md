@@ -2,6 +2,12 @@
 
 Zero-config `/_loupe/manifest.json` adapter for **Nuxt 3 / 4** (Nitro server route).
 
+## Install
+
+```bash
+npm install -D loupe-nuxt
+```
+
 ## Setup (2 lines)
 
 Create `server/routes/_loupe/manifest.json.get.ts`:

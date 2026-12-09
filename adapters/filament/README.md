@@ -2,6 +2,12 @@
 
 Filament PHP **v5** パネルに **1 行追加するだけ** で、Asaka と同等の Loupe 自動連携（`/_loupe/manifest.json` 出力・全 Resource / Page 自動発見・変更画面だけの `--affected` 差分実行・Pest / PHPUnit 1 行ヘルパー）を有効にする公式アダプタです。
 
+## インストール
+
+```bash
+composer require --dev qalainau/loupe-filament
+```
+
 ## 導入（1 行）
 
 `app/Providers/Filament/AdminPanelProvider.php` に `LoupePlugin::make()` を追加します（本番環境では自動で 404 無効化されます）。
