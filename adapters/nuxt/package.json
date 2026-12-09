@@ -5,7 +5,7 @@
   "homepage": "https://warpui.com/loupe",
   "repository": {
     "type": "git",
-    "url": "https://github.com/qalainau/loupe.git",
+    "url": "git+https://github.com/qalainau/loupe.git",
     "directory": "adapters/nuxt"
   },
   "license": "MIT",
