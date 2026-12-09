@@ -1,4 +1,4 @@
-# Loupe Next.js Adapter (`@loupe/next`)
+# Loupe Next.js Adapter (`loupe-next`)
 
 Zero-config `/_loupe/manifest.json` adapter for **Next.js** (App Router & Pages Router).
 
@@ -7,7 +7,7 @@ Zero-config `/_loupe/manifest.json` adapter for **Next.js** (App Router & Pages 
 Create `app/_loupe/manifest.json/route.ts`:
 
 ```ts
-import { createLoupeManifestHandler } from '@loupe/next';
+import { createLoupeManifestHandler } from 'loupe-next';
 
 export const GET = createLoupeManifestHandler();
 ```

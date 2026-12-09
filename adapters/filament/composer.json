@@ -1,6 +1,7 @@
 {
-    "name": "loupe/filament",
+    "name": "qalainau/loupe-filament",
     "description": "Zero-config Loupe visual testing manifest & Pest/PHPUnit adapter for Filament PHP v5",
+    "homepage": "https://warpui.com/loupe",
     "type": "library",
     "license": "MIT",
     "require": {

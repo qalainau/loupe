@@ -112,10 +112,10 @@ suite.Run()
 
 | フレームワーク | アダプタ | 導入（1〜2 行） |
 |---|---|---|
-| **Filament PHP v5** | [`adapters/filament`](adapters/filament/README.md) (`loupe/filament`) | `$panel->plugin(LoupePlugin::make())` |
-| **Laravel PHP**（Inertia / Livewire / Blade） | [`adapters/laravel`](adapters/laravel/README.md) (`loupe/laravel`) | `LoupeServiceProvider` 自動登録 |
-| **Next.js**（App / Pages Router） | [`adapters/nextjs`](adapters/nextjs/README.md) (`@loupe/next`) | `export const GET = createLoupeManifestHandler()` |
-| **Nuxt 3 / 4** | [`adapters/nuxt`](adapters/nuxt/README.md) (`@loupe/nuxt`) | `export default defineEventHandler(createLoupeNuxtHandler())` |
+| **Filament PHP v5** | [`adapters/filament`](adapters/filament/README.md) (`qalainau/loupe-filament`) | `$panel->plugin(LoupePlugin::make())` |
+| **Laravel PHP**（Inertia / Livewire / Blade） | [`adapters/laravel`](adapters/laravel/README.md) (`qalainau/loupe-laravel`) | `LoupeServiceProvider` 自動登録 |
+| **Next.js**（App / Pages Router） | [`adapters/nextjs`](adapters/nextjs/README.md) (`loupe-next`) | `export const GET = createLoupeManifestHandler()` |
+| **Nuxt 3 / 4** | [`adapters/nuxt`](adapters/nuxt/README.md) (`loupe-nuxt`) | `export default defineEventHandler(createLoupeNuxtHandler())` |
 | **Ruby on Rails 7 / 8** | [`adapters/rails`](adapters/rails/README.md) (`loupe-rails`) | `mount Loupe::Rails::Engine => "/_loupe"` |
 | **Django 4 / 5** | [`adapters/django`](adapters/django/README.md) (`loupe-django`) | `path("_loupe/", include("loupe_django.urls"))` |
 | **Asaka / Laravel Go** | 本体内蔵（`panel.WithLoupe(...)`）＋[`loupetest`](loupetest/) | `panel.WithLoupe(...)` 1 行 |

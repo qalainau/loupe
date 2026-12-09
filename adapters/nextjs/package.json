@@ -1,11 +1,22 @@
 {
-  "name": "@loupe/next",
+  "name": "loupe-next",
   "version": "0.1.0",
   "description": "Zero-config Loupe visual testing manifest adapter for Next.js (App Router & Pages Router)",
+  "homepage": "https://warpui.com/loupe",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qalainau/loupe.git",
+    "directory": "adapters/nextjs"
+  },
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./index.d.ts",

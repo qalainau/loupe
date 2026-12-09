@@ -1,4 +1,4 @@
-# Loupe Filament PHP v5 Adapter (`loupe/filament`)
+# Loupe Filament PHP v5 Adapter (`qalainau/loupe-filament`)
 
 Filament PHP **v5** パネルに **1 行追加するだけ** で、Asaka と同等の Loupe 自動連携（`/_loupe/manifest.json` 出力・全 Resource / Page 自動発見・変更画面だけの `--affected` 差分実行・Pest / PHPUnit 1 行ヘルパー）を有効にする公式アダプタです。
 

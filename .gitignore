@@ -7,4 +7,7 @@ __pycache__/
 /loupe
 __pycache__/
 *.pyc
+*.gem
+dist/
+*.egg-info/
 .DS_Store

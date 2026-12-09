@@ -1,6 +1,7 @@
 {
-    "name": "loupe/laravel",
+    "name": "qalainau/loupe-laravel",
     "description": "Zero-config Loupe visual testing manifest adapter for Laravel PHP (Inertia, Livewire, Blade)",
+    "homepage": "https://warpui.com/loupe",
     "type": "library",
     "license": "MIT",
     "require": {

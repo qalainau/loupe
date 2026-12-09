@@ -7,6 +7,10 @@ name = "loupe-django"
 version = "0.1.0"
 description = "Zero-config Loupe visual testing manifest adapter for Django 4 / 5"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["Django>=4.2"]
+
+[project.urls]
+Homepage = "https://warpui.com/loupe"
+Repository = "https://github.com/qalainau/loupe"

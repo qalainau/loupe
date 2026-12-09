@@ -1,4 +1,4 @@
-# Loupe Laravel PHP Adapter (`loupe/laravel`)
+# Loupe Laravel PHP Adapter (`qalainau/loupe-laravel`)
 
 Zero-config `/_loupe/manifest.json` adapter for **Laravel PHP** (Inertia, Livewire, Blade).
 

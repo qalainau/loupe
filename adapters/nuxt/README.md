@@ -1,4 +1,4 @@
-# Loupe Nuxt Adapter (`@loupe/nuxt`)
+# Loupe Nuxt Adapter (`loupe-nuxt`)
 
 Zero-config `/_loupe/manifest.json` adapter for **Nuxt 3 / 4** (Nitro server route).
 
@@ -7,7 +7,7 @@ Zero-config `/_loupe/manifest.json` adapter for **Nuxt 3 / 4** (Nitro server rou
 Create `server/routes/_loupe/manifest.json.get.ts`:
 
 ```ts
-import { createLoupeNuxtHandler } from '@loupe/nuxt';
+import { createLoupeNuxtHandler } from 'loupe-nuxt';
 
 export default defineEventHandler(createLoupeNuxtHandler());
 ```
