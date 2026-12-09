@@ -74,9 +74,9 @@
   h3 { font-size: 18px; margin: 28px 0 10px; color: #e2e8f0; }
   p { color: #cbd5e1; margin: 0 0 14px; }
 
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; min-width: 0; overflow-wrap: anywhere; }
   .card h3 { margin-top: 0; }
   .step-num {
     display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center;
@@ -100,7 +100,7 @@
   table {
     width: 100%; border-collapse: collapse; margin: 18px 0;
     background: var(--surface); border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
-    font-size: 14px;
+    font-size: 14px; table-layout: fixed; word-break: break-word;
   }
   th, td { padding: 12px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
   th { background: var(--surface2); color: #f8fafc; font-weight: 700; }
