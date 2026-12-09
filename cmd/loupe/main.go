@@ -29,6 +29,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "generate":
+		if err := runGenerate(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "loupe generate:", err)
+			os.Exit(1)
+		}
 	case "validate":
 		if err := runValidate(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "loupe validate: %v\n", err)
@@ -88,6 +93,7 @@ Usage:
   loupe <command> [flags]
 
 Commands:
+  generate  Generate interaction scenarios from a manifest or rendered form, optionally with AI
   validate  Validate configuration before capture
   init    Create a starter loupe.yaml config file in the current directory
   check   Capture routes (or multi-site targets:) in parallel, run DOM audits, and render a Contact Sheet PNG
@@ -173,6 +179,7 @@ func runCheck(args []string) error {
 	fs.StringVar(&opts.Resource, "resource", "", "Target resource slug (empty = auto-discover)")
 	fs.BoolVar(&opts.All, "all", false, "Capture all routes from manifest or sidebar")
 	fs.BoolVar(&opts.Affected, "affected", false, "Capture changed, untested, or previously failed manifest routes")
+	fs.BoolVar(&opts.AutoInputs, "auto-inputs", true, "Test discovered editable fields in an isolated offline replay")
 	fs.BoolVar(&opts.ReadOnly, "read-only", false, "Production safety guard: block POST/PUT/PATCH/DELETE requests during capture")
 	fs.BoolVar(&opts.SessionCache, "session-cache", true, "Cache login session cookies in .loupe/sessions/ (0600)")
 	fs.BoolVar(&opts.Snapshots, "snapshots", false, "Always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)")

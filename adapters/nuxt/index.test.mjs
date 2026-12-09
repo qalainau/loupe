@@ -51,3 +51,23 @@ test('createLoupeNuxtHandler returns manifest in dev and 404 in production', () 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('offers rendered discovery and invalidates the form hash when its schema changes', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-form-'));
+  try {
+    const file = path.join(rootDir, 'pages/index.vue');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '<form></form>');
+    const build = (maxLength) => buildNuxtManifest({ rootDir, formSchemas: { '/': { type: 'object', properties: { code: { type: 'string', maxLength } } } } }).routes[0];
+    assert.equal(build(5).discover_form, true);
+    assert.equal(build(5).form_schema.properties.code.maxLength, 5);
+    assert.notEqual(build(5).hash, build(6).hash);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('honors explicit route discovery options', () => {
+  const manifest = buildNuxtManifest({ extraRoutes: [{ name: 'excluded', path: '/excluded', discover_form: false }] });
+  assert.equal(manifest.routes.find(route => route.name === 'excluded').discover_form, false);
+});

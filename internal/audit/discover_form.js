@@ -1,0 +1,39 @@
+(() => {
+  const selector = e => {
+    if (e.id && document.querySelectorAll('#'+CSS.escape(e.id)).length===1) return '#'+CSS.escape(e.id);
+    if (!e.parentElement) return e.localName;
+    return selector(e.parentElement)+' > '+e.localName+':nth-child('+(Array.from(e.parentElement.children).indexOf(e)+1)+')';
+  };
+  const controls=Array.from(document.querySelectorAll('input,select,textarea')).filter(e=>e.type!=='hidden');
+  const fields=controls.map(e=>{
+    const attrs={};
+    for(const k of ['required','minlength','maxlength','min','max','type','step'])
+      if(e.hasAttribute(k)) attrs[k]=k==='required'?'true':e.getAttribute(k);
+    const id=selector(e);
+    return {field:id,selector:id,binding:e.name || e.id,visible:!!(e.getClientRects().length && getComputedStyle(e).visibility!=='hidden'),label:e.labels?.[0]?.textContent.trim()||e.getAttribute('aria-label')||e.placeholder||e.name||'',
+      control:e.type,editable:!e.matches(':disabled,[readonly]') && ['text','email','textarea','search','number'].includes(e.type)
+        && !/password|one-time-code|cc-/i.test([e.autocomplete,e.name].join(' ')) && !e.hasAttribute('pattern'),
+      browser_attributes:attrs};
+  });
+  const wizards=[], actions=[];
+  const buttons=scope=>Array.from(scope.querySelectorAll('button,[role=button],input[type=button]'));
+  const label=b=>(b.getAttribute('aria-label')||b.textContent||b.value||'').trim();
+  const steps=Array.from(document.querySelectorAll('[role=tabpanel],[data-wizard-step],fieldset[data-step]'));
+  for(const scope of new Set(steps.map(s=>s.closest('[data-wizard],form')||s.parentElement))){
+    const panels=steps.filter(s=>(s.closest('[data-wizard],form')||s.parentElement)===scope);
+    const next=buttons(scope).filter(b=>/^(next( step)?|continue|次へ|次のステップ)$/i.test(label(b)));
+    const prev=buttons(scope).filter(b=>/^(previous( step)?|back|前へ|戻る)$/i.test(label(b)));
+    if(panels.length<2 || next.length!==1 || prev.length!==1)continue;
+    const start=panels.findIndex(p=>p.getClientRects().length && getComputedStyle(p).visibility!=='hidden')+1;
+    if(!start)continue;
+    wizards.push({id:selector(scope),next:selector(next[0]),previous:selector(prev[0]),start,
+      steps:panels.map(p=>({selector:selector(p),label:p.getAttribute('aria-label')||p.id||'',fields:controls.filter(e=>p.contains(e)).map(selector)}))});
+  }
+  for(const b of buttons(document)){
+    const dialog=document.getElementById(b.getAttribute('aria-controls')||'');
+    if(!dialog?.matches('dialog,[role=dialog],[role=alertdialog]'))continue;
+    const close=buttons(dialog).filter(e=>/^(close|cancel|閉じる|キャンセル)$/i.test(label(e)));
+    if(close.length===1)actions.push({name:b.id||label(b),label:label(b),modal:true,close_button:true,selector:selector(b),dialog:selector(dialog),close:selector(close[0])});
+  }
+  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{wizards,actions}};
+})()

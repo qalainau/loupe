@@ -25,3 +25,7 @@ Automatically returns `404` in production (`Rails.env.development? || Rails.env.
 ```bash
 loupe check --url http://127.0.0.1:3000 --all --dark --mobile
 ```
+
+## Form scenarios
+
+For Rails routes, `loupe generate --url http://localhost:8000 --route NAME` reads the manifest and visits the rendered form, statically reading unconditional presence, numeric bounds, and length validations from conventional Active Model classes behind static resourceful `new` and `edit` routes. Those model rules help choose test inputs while UI validity checks exercise the constraints rendered on the page, whereas custom form objects need browser checks instead of static extraction. Run with `--context` to view discovery details and available interactions.

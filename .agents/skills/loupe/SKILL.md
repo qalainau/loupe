@@ -29,6 +29,12 @@ Loupe drives local Chrome/Chromium directly over CDP in parallel, runs determini
    ```
    Inspect `.loupe/after/diff/diff-sheet.png` to verify only intended regions changed.
 
+## Generate form journeys
+
+Run `loupe generate --url URL --context --intent "the user's workflow"` and read the JSON. For a Filament panel URL use `--route NAME` to focus on one form. For other apps use the actual form URL. The catalog contains the observed targets, allowed actions, synthetic samples, and existing rule scenarios.
+
+Use the labels, field constraints, step order, and user intent to design additional journeys. Test changing a prior answer, correcting invalid input, and cancelling a modal partway through editing. End each scenario with an observable expectation. Use the exact catalog target keys and write the scenario JSON described in its instructions. Compile it with `loupe generate --url URL --ai-plan scenarios.json --out journeys.yaml`, using the same route filter. Run `loupe validate --config journeys.yaml`, then `loupe check --config journeys.yaml` on the test application. Inspect each step in report.json. Report unavailable controls and rules explicitly.
+
 ## Config (`loupe.yaml`) with Interaction Steps
 
 ```yaml

@@ -106,9 +106,9 @@ func Validate(explicit string) (string, error) {
 
 func knownAction(action string) bool {
 	switch action {
-	case "goto", "click", "right_click", "submit", "fill", "select", "check", "uncheck", "dblclick", "drag",
+	case "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected", "assert_order", "assert_inside", "goto", "click", "right_click", "submit", "fill", "select", "check", "uncheck", "dblclick", "drag",
 		"wheel", "type", "press", "eval", "assert_eval", "wait_fn", "stays", "assert_invalid",
-		"assert_valid", "scroll", "wait_text", "wait_selector", "assert_text", "assert_no_text",
+		"assert_valid", "scroll", "wait_text", "wait_selector", "wait_visible", "wait_hidden", "assert_text", "assert_no_text",
 		"assert_selector", "assert_url", "assert_value", "assert_no_overflow", "slow_network",
 		"block_network", "clear_network", "snap":
 		return true

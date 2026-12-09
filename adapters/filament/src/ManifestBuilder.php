@@ -75,17 +75,20 @@ class ManifestBuilder
                 ];
 
                 if (isset($pages['create'])) {
+                    $validation = FieldValidation::inspect($pages['create']->getPage());
                     $routes[] = [
                         'name' => $safe . '-create',
                         'path' => $basePath . '/create',
                         'kind' => 'resource_create',
                         'resource' => $slug,
-                        'hash' => $hash,
+                        ...$validation,
+                        'hash' => substr(hash('sha256', $hash . json_encode($validation)), 0, 16),
                     ];
                 }
 
                 if ($this->sampleFirstRecord && (isset($pages['view']) || isset($pages['edit']))) {
-                    $recordKey = $this->firstRecordKey($resourceClass);
+                    $record = $this->firstRecord($resourceClass);
+                    $recordKey = $record?->getRouteKey();
                     if ($recordKey !== null) {
                         if (isset($pages['view'])) {
                             $routes[] = [
@@ -97,12 +100,14 @@ class ManifestBuilder
                             ];
                         }
                         if (isset($pages['edit'])) {
+                            $validation = FieldValidation::inspect($pages['edit']->getPage(), $record);
                             $routes[] = [
                                 'name' => $safe . '-edit',
                                 'path' => $basePath . '/' . $recordKey . '/edit',
                                 'kind' => 'resource_edit',
                                 'resource' => $slug,
-                                'hash' => $hash,
+                                ...$validation,
+                                'hash' => substr(hash('sha256', $hash . json_encode($validation)), 0, 16),
                             ];
                         }
                     }
@@ -136,17 +141,12 @@ class ManifestBuilder
         return $manifest;
     }
 
-    protected function firstRecordKey(string $resourceClass): ?string
+    protected function firstRecord(string $resourceClass): ?\Illuminate\Database\Eloquent\Model
     {
         try {
             $modelClass = $resourceClass::getModel();
-            $record = $modelClass::query()->first();
-            if ($record === null) {
-                return null;
-            }
-            $key = $record->getRouteKey();
 
-            return $key !== null && $key !== '' ? (string) $key : null;
+            return $modelClass::query()->first();
         } catch (Throwable) {
             return null;
         }

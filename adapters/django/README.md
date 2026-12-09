@@ -26,3 +26,7 @@ Automatically returns `404` when `settings.DEBUG` is `False` (override with `LOU
 ```bash
 loupe check --url http://127.0.0.1:8000 --all --dark --mobile
 ```
+
+## Form scenarios
+
+For Django routes, `loupe generate --url http://localhost:8000 --route NAME` reads the manifest and visits the rendered form, statically reading class-declared `FormView.form_class` fields along with their numeric bounds, length limits, and email constraints. Extracted server rules help choose test inputs while UI validity checks exercise rendered form constraints, and dynamic fields rely on browser discovery. Use `--context` to inspect discovery details and available interactions.

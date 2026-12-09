@@ -23,3 +23,7 @@ Automatically returns `404` when `NODE_ENV === 'production'`. Scans `pages/` and
 ```bash
 loupe check --url http://localhost:3000 --all --dark --mobile
 ```
+
+## Form scenarios
+
+For Nuxt routes, `loupe generate --url http://localhost:8000 --route NAME` reads the manifest and visits the rendered form, supporting framework-rendered pages with zero schema configuration. When you want tighter input selection, map a route path to a JSON Schema object in `formSchemas[path]` or to field rule strings in `formRules[path]`. Declared rules help choose test inputs while UI validity checks exercise rendered form constraints, and `--context` reports discovery details alongside any skip notes.

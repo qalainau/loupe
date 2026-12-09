@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qalainau/loupe/internal/audit"
+	"github.com/qalainau/loupe/internal/manifest"
 )
 
 // Options configures standalone HTML acceptance report generation.
@@ -25,6 +26,8 @@ type Options struct {
 }
 
 type shotView struct {
+	Inputs        *audit.InputCoverage
+	Validation    []manifest.FieldValidation
 	Name          string
 	URL           string
 	Status        string
@@ -139,6 +142,7 @@ func GenerateHTML(opts Options) (string, error) {
 			variant += " · " + s.Spec.Persona
 		}
 		sv := shotView{
+			Inputs: s.Inputs, Validation: s.Spec.FieldValidation,
 			Name:          s.Spec.Name,
 			URL:           s.Spec.URL,
 			Status:        s.Status,
@@ -281,6 +285,12 @@ const reportHTMLTemplate = `<!doctype html>
       <span class="badge b-{{.Status}}">{{.Status}}</span>
     </div>
 
+    {{with .Inputs}}
+    <details><summary>{{if $.IsJA}}入力検証{{else}}Input checks{{end}} ({{.Discovered}})</summary>
+    {{if .Canvas}}<p>{{if $.IsJA}}未検証の Canvas{{else}}Untested canvases{{end}}: {{.Canvas}}</p>{{end}}
+    <ul>{{range .Checks}}<li>{{.Field}} · {{.Check}} · {{.Status}} {{.Detail}}</li>{{end}}</ul></details>
+    {{end}}
+    {{with .Validation}}<details><summary>Filament / Laravel</summary><ul>{{range .}}<li>{{.Field}} · {{.Status}} {{.Reason}}<ul>{{range .LaravelCases}}<li>{{.Rule}} / {{.Case}} · expected={{.Expected}}, actual={{.Actual}}</li>{{end}}{{range .SkippedRules}}<li>SKIP · {{.}}</li>{{end}}</ul></li>{{end}}</ul></details>{{end}}
     {{if .Issues}}
     <div class="issues">
       <strong>{{if $.IsJA}}検出された問題{{else}}Detected Issues{{end}}:</strong>

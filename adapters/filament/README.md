@@ -5,7 +5,7 @@ Filament PHP **v5** パネルに **1 行追加するだけ** で、Asaka と同�
 ## インストール
 
 ```bash
-composer require --dev qalainau/loupe-filament
+composer require --dev qalainau/loupe-filament:dev-main
 ```
 
 ## 導入（1 行）
@@ -32,6 +32,12 @@ loupe check --url http://127.0.0.1:8000/admin --all --dark --mobile
 
 # 前回から PHP コードが変わった Resource だけ差分チェック
 loupe check --url http://127.0.0.1:8000/admin --all --affected
+```
+
+```bash
+loupe generate --url http://127.0.0.1:8000/admin --route products-create --out products.yaml
+loupe validate --config products.yaml
+loupe check --config products.yaml
 ```
 
 ## Pest / PHPUnit テストから 1 行で呼ぶ

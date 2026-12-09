@@ -1,0 +1,218 @@
+package audit
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/qalainau/loupe/internal/cdp"
+)
+
+type replayResource struct {
+	ID, Kind, MIME string
+	Status         int
+	Headers        map[string]string
+}
+
+func cloneResources(resources map[string]replayResource) map[string]replayResource {
+	copy := make(map[string]replayResource, len(resources))
+	for url, r := range resources {
+		copy[url] = r
+	}
+	return copy
+}
+
+var errInputException = errors.New("application exception while exercising input")
+
+// Replay previously captured GET responses, including data used to initialize the controls.
+// No cookies or storage are copied. A dead proxy also covers new tabs and workers.
+func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Client, spec ShotSpec, resources map[string]replayResource, run func(*cdp.Client, func()) error) error {
+	var tree struct {
+		FrameTree struct {
+			Frame struct{ URL, URLFragment string }
+		}
+	}
+	raw, err := source.Call(ctx, "Page.getResourceTree", nil)
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(raw, &tree); err != nil {
+		return err
+	}
+	frame := tree.FrameTree.Frame
+	if _, ok := resources[frame.URL]; !ok {
+		return fmt.Errorf("original document response unavailable")
+	}
+	id, err := browser.CreateReplayContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer browser.DisposeContext(context.Background(), id)
+	tab, err := browser.NewTabInContext(id)
+	if err != nil {
+		return err
+	}
+	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	loaded := make(chan struct{}, 1)
+	var editing atomic.Bool
+	var exception atomic.Bool
+	problems := make(chan string, 1)
+	warn := func(s string) {
+		select {
+		case problems <- s:
+		default:
+		}
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-cl.Events:
+				if !ok {
+					return
+				}
+				switch ev.Method {
+				case "Page.loadEventFired":
+					select {
+					case loaded <- struct{}{}:
+					default:
+					}
+				case "Runtime.exceptionThrown":
+					if editing.Load() && !strings.Contains(string(ev.Params), "Failed to fetch") && !strings.Contains(string(ev.Params), "NetworkError when attempting to fetch") {
+						exception.Store(true)
+					} else {
+						warn("script exception during offline replay")
+					}
+				case "Fetch.requestPaused":
+					var p struct {
+						RequestID, ResourceType string
+						Request                 struct{ URL, Method string }
+					}
+					if json.Unmarshal(ev.Params, &p) != nil {
+						continue
+					}
+					r, ok := resources[p.Request.URL]
+					var body struct {
+						Body          string
+						Base64Encoded bool
+					}
+					if ok && p.Request.Method == "GET" && (r.Kind == "Document" && p.Request.URL == frame.URL || r.Kind == "Script" || r.Kind == "Stylesheet" || r.Kind == "Image" || r.Kind == "Font" || !editing.Load() && (r.Kind == "Fetch" || r.Kind == "XHR") || strings.Contains(r.MIME, "javascript")) {
+						res, err := source.Call(ctx, "Network.getResponseBody", map[string]any{"requestId": r.ID})
+						ok = err == nil && json.Unmarshal(res, &body) == nil
+					} else {
+						ok = false
+					}
+					if !ok {
+						if !editing.Load() && (p.ResourceType == "Fetch" || p.ResourceType == "XHR" || p.Request.Method != "GET") || p.ResourceType == "Document" || p.ResourceType == "Script" || p.ResourceType == "Stylesheet" {
+							warn("required resource unavailable in offline replay")
+						}
+						_, _ = cl.Call(ctx, "Fetch.failRequest", map[string]any{"requestId": p.RequestID, "errorReason": "BlockedByClient"})
+						continue
+					}
+					content := body.Body
+					if !body.Base64Encoded {
+						content = base64.StdEncoding.EncodeToString([]byte(content))
+					}
+					headers := []map[string]string{{"name": "Content-Type", "value": r.MIME}}
+					for k, v := range r.Headers {
+						switch strings.ToLower(k) {
+						case "access-control-allow-origin", "access-control-allow-credentials", "content-security-policy", "cross-origin-resource-policy", "cross-origin-embedder-policy":
+							headers = append(headers, map[string]string{"name": k, "value": v})
+						}
+					}
+					if p.ResourceType == "Document" {
+						headers = append(headers, map[string]string{"name": "Content-Security-Policy", "value": "connect-src http: https:; worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin"})
+					}
+					_, err := cl.Call(ctx, "Fetch.fulfillRequest", map[string]any{"requestId": p.RequestID, "responseCode": r.Status, "responseHeaders": headers, "body": content})
+					if err != nil {
+						warn("resource replay failed")
+					}
+				}
+			}
+		}
+	}()
+	for _, cmd := range []string{"Page.enable", "Runtime.enable", "Fetch.enable"} {
+		if _, err := cl.Call(ctx, cmd, nil); err != nil {
+			return err
+		}
+	}
+	if _, err = cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{"width": spec.Width, "height": spec.Height, "deviceScaleFactor": 1, "mobile": spec.Mobile}); err != nil {
+		return err
+	}
+	if spec.Dark {
+		if _, err = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": "dark"}}}); err != nil {
+			return err
+		}
+	}
+	if err = navigate(ctx, cl, frame.URL+frame.URLFragment); err != nil {
+		return err
+	}
+	select {
+	case <-loaded:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return fmt.Errorf("offline document did not load")
+	}
+	if spec.WaitMs < 100 {
+		spec.WaitMs = 100
+	}
+	if spec.WaitMs > 0 {
+		select {
+		case <-time.After(time.Duration(spec.WaitMs) * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	select {
+	case msg := <-problems:
+		return fmt.Errorf("%s", msg)
+	default:
+	}
+	err = run(cl, func() { editing.Store(true) })
+	if exception.Load() {
+		return errInputException
+	}
+	select {
+	case msg := <-problems:
+		return fmt.Errorf("%s", msg)
+	default:
+		return err
+	}
+}
+
+func readJS(ctx context.Context, cl *cdp.Client, expression string, out any) error {
+	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true})
+	if err != nil {
+		return err
+	}
+	var wrap struct {
+		Result           struct{ Value json.RawMessage }
+		ExceptionDetails json.RawMessage
+	}
+	if err = json.Unmarshal(raw, &wrap); err != nil {
+		return err
+	}
+	if len(wrap.ExceptionDetails) > 0 || len(wrap.Result.Value) == 0 {
+		return fmt.Errorf("could not inspect replay state")
+	}
+	return json.Unmarshal(wrap.Result.Value, out)
+}
+
+func inputInventory(ctx context.Context, cl *cdp.Client) (inputPage, error) {
+	var page inputPage
+	err := readJS(ctx, cl, strings.TrimSpace(inputFieldsJS)+"()", &page)
+	return page, err
+}

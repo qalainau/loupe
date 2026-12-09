@@ -18,3 +18,7 @@ composer require --dev qalainau/loupe-laravel
 loupe check --url http://127.0.0.1:8000 --all --dark --mobile
 loupe check --url http://127.0.0.1:8000 --all --affected
 ```
+
+## Form scenarios
+
+For Laravel routes, `loupe generate --url http://localhost:8000 --route NAME` reads the manifest and visits the rendered form, statically recognizing literal `FormRequest::rules` arrays on conventional `store` and `update` methods behind resource `create` and `edit` actions. Extracted server rules help choose test inputs while UI validity checks exercise rendered constraints in the browser; dynamic rules cannot be inferred statically and require runtime tests. Pass `--context` to inspect discovery details and rendered controls.

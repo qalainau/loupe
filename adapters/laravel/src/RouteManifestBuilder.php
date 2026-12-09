@@ -51,11 +51,15 @@ class RouteManifestBuilder
             }
             $seen[$path] = true;
 
+            $rules = FormRequestRules::forAction($route->getActionName());
+            $hash = $this->hashRouteAction($route);
             $routes[] = [
+                'discover_form' => true,
+                ...($rules === [] ? [] : ['form_rules' => $rules]),
                 'name' => $this->pathToName($path),
                 'path' => $path,
                 'kind' => $path === '/' ? 'dashboard' : 'page',
-                'hash' => $this->hashRouteAction($route),
+                'hash' => $rules === [] ? $hash : substr(hash('sha256', $hash . json_encode($rules)), 0, 16),
             ];
         }
 

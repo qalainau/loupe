@@ -165,6 +165,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 	}
 
 	var (
+		replayResources = make(map[string]replayResource)
 		evMu           sync.Mutex
 		consoleErrors  []string
 		pageExceptions []string
@@ -276,6 +277,9 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 						isFavicon404 := p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")
 						evMu.Lock()
 						rt, hasRT := reqStarted[p.RequestID]
+						if opts.AutoInputs && hasRT && rt.method == "GET" && p.Response.Status >= 200 && p.Response.Status < 300 {
+							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status,p.Response.Headers}
+						}
 						var durMs int64
 						if hasRT {
 							durMs = time.Since(rt.started).Milliseconds()
@@ -421,6 +425,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		pExcs := append([]string(nil), pageExceptions...)
 		hFails := append([]string(nil), httpFailures...)
 		nPend := append([]pendingNetIssue(nil), netPending...)
+		resources := cloneResources(replayResources)
 		st := serverTiming
 		evMu.Unlock()
 
@@ -451,6 +456,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				img:            decoded,
 			},
 		}
+		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
 	}
 	return out
 }
@@ -579,6 +585,14 @@ func filterAffectedRoutes(m *manifest.Manifest, cachePath string) ([]manifest.Ro
 		for _, shot := range shots {
 			name := shot.Spec.manifestRoute
 			failed[name] = failed[name] || (shot.Status != "PASS" && shot.Status != "WARN")
+			if shot.Inputs != nil {
+				for _, c := range shot.Inputs.Checks {
+					if c.Status == "WARN" {
+						failed[name] = true
+						break
+					}
+				}
+			}
 		}
 		for name, hasFailure := range failed {
 			if !hasFailure && hashes[name] != "" {

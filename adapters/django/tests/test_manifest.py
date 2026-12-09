@@ -76,7 +76,7 @@ class DjangoAdapterTest(unittest.TestCase):
         m = build_manifest()
         self.assertEqual(m["version"], "1")
         self.assertEqual(m["framework"], "django")
-        self.assertEqual([r["path"] for r in m["routes"]], ["/", "/orders", "/billing/plans"])
+        self.assertEqual([r["path"] for r in m["routes"]], ["/", "/orders/", "/billing/plans/"])
         self.assertEqual(len(m["routes"][0]["hash"]), 16)
 
         resp = manifest_view(object())

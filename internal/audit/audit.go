@@ -23,6 +23,7 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
+	AutoInputs      bool              `json:"auto_inputs,omitempty"`
 	Viewports []Viewport `json:"viewports,omitempty"`
 	IgnoreSelectors []string `json:"ignore_selectors,omitempty"`
 	Project     string            `json:"project,omitempty"`
@@ -78,6 +79,7 @@ type CookieSpec struct {
 
 // ShotSpec describes a single viewport/theme/persona capture target.
 type ShotSpec struct {
+	FieldValidation  []manifest.FieldValidation `json:"field_validation,omitempty"`
 	manifestRoute   string
 	Name            string            `json:"name"`
 	URL             string            `json:"url"`
@@ -124,6 +126,7 @@ type DOMAudit struct {
 
 // ShotResult is the outcome of capturing and auditing a single page.
 type ShotResult struct {
+	Inputs         *InputCoverage `json:"inputs,omitempty"`
 	Spec           ShotSpec       `json:"spec"`
 	Status         string         `json:"status"` // PASS, WARN, FAIL
 	Issues         []string       `json:"issues,omitempty"`
@@ -326,8 +329,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			framework = m.Framework
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
-				if len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 {
-					identity, _ := json.Marshal([]any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors})
+				if opts.AutoInputs || len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 {
+					identity, _ := json.Marshal([]any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors, opts.AutoInputs})
 					m.AssetsHash = string(identity)
 				}
 				affectedRoutes, saveHashes = filterAffectedRoutes(m, filepath.Join(filepath.Dir(opts.OutDir), "manifest-hashes.json"))
@@ -529,7 +532,7 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 			selected = append(selected, r)
 		}
 	}
-	if !opts.All && opts.Resource == "" && len(selected) > 12 {
+	if len(opts.RouteSpecs) == 0 && !opts.All && opts.Resource == "" && len(selected) > 12 {
 		selected = selected[:12]
 	}
 
@@ -574,6 +577,7 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 
 			baseSpec := ShotSpec{
 				manifestRoute:   r.Name,
+				FieldValidation: r.FieldValidation,
 				Name:            baseName,
 				URL:             fullURL,
 				Width:           1440,
@@ -1051,6 +1055,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	})
 
 	var (
+		replayResources = make(map[string]replayResource)
 		evMu           sync.Mutex
 		consoleErrors  []string
 		pageExceptions []string
@@ -1163,6 +1168,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 						isFavicon404 := p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")
 						evMu.Lock()
 						rt, hasRT := reqStarted[p.RequestID]
+						if opts.AutoInputs && hasRT && rt.method == "GET" && p.Response.Status >= 200 && p.Response.Status < 300 {
+							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status,p.Response.Headers}
+						}
 						var durMs int64
 						if hasRT {
 							durMs = time.Since(rt.started).Milliseconds()
@@ -1295,6 +1303,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	pExcs := append([]string(nil), pageExceptions...)
 	hFails := append([]string(nil), httpFailures...)
 	nPend := append([]pendingNetIssue(nil), netPending...)
+	resources := cloneResources(replayResources)
 	st := serverTiming
 	evMu.Unlock()
 
@@ -1307,7 +1316,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	}
 	cookiesPath := saveShotCookies(ctx, cl, opts.OutDir, spec.Name, spec.URL)
 
-	return ShotResult{
+	result := ShotResult{
 		Spec:           spec,
 		Status:         status,
 		Issues:         issues,
@@ -1323,7 +1332,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		SnapshotPath:   snapPath,
 		CookiesPath:    cookiesPath,
 		img:            decoded,
-	}, nil
+	}
+	checkInputs(ctx, browser, cl, opts, &result, resources)
+	return result, nil
 }
 
 func waitNetworkIdle(ctx context.Context, inflightCount func() int, quietMs, maxWaitMs int) {

@@ -23,30 +23,96 @@ type Manifest struct {
 }
 
 // Route describes one testable page and its expected UI contract.
+type ValidationCase struct {
+	Rule     string `json:"rule"`
+	Case     string `json:"case"`
+	Expected bool   `json:"expected"`
+	Actual   bool   `json:"actual"`
+}
+
+// Exploration describes observed browser transitions used by the YAML generator.
+type Exploration struct {
+	Scenarios []Route           `json:"-"`
+	Paths     map[string][]Step `json:"-"`
+	Notes     []string          `json:"notes,omitempty"`
+	Tried     int               `json:"transitions_tried"`
+}
+type Form struct {
+	Exploration *Exploration `json:"-"`
+	Wizards     []Wizard     `json:"wizards,omitempty"`
+	Actions     []FormAction `json:"actions,omitempty"`
+	Partial     bool         `json:"partial,omitempty"`
+}
+type Wizard struct {
+	Next     string       `json:"next,omitempty"`
+	Previous string       `json:"previous,omitempty"`
+	ID       string       `json:"id"`
+	Start    int          `json:"start"`
+	Steps    []WizardStep `json:"steps"`
+}
+type WizardStep struct {
+	Selector string   `json:"selector,omitempty"`
+	ID       string   `json:"id"`
+	Label    string   `json:"label"`
+	Fields   []string `json:"fields"`
+}
+type FormAction struct {
+	Selector    string `json:"selector,omitempty"`
+	Dialog      string `json:"dialog,omitempty"`
+	Close       string `json:"close,omitempty"`
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Modal       bool   `json:"modal"`
+	CloseButton bool   `json:"close_button"`
+	Handler     string `json:"handler"`
+}
+type FieldValidation struct {
+	Binding           string            `json:"binding,omitempty"`
+	Rules             []string          `json:"server_rules,omitempty"`
+	Visible           *bool             `json:"visible,omitempty"`
+	Selector          string            `json:"selector,omitempty"`
+	ID                string            `json:"id,omitempty"`
+	Control           string            `json:"control,omitempty"`
+	Label             string            `json:"label,omitempty"`
+	Editable          bool              `json:"editable,omitempty"`
+	Field             string            `json:"field,omitempty"`
+	Status            string            `json:"status"`
+	Reason            string            `json:"reason,omitempty"`
+	LaravelCases      []ValidationCase  `json:"laravel_cases,omitempty"`
+	SkippedRules      []string          `json:"skipped_rules,omitempty"`
+	BrowserAttributes map[string]string `json:"browser_attributes,omitempty"`
+}
+
 type Route struct {
-	Name            string   `json:"name"`
-	Path            string   `json:"path"`
-	Kind            string   `json:"kind,omitempty"`     // dashboard, resource_index, resource_create, resource_view, resource_edit, page, system
-	Resource        string   `json:"resource,omitempty"` // optional resource slug
-	ExpectComponent string   `json:"expect_component,omitempty"`
-	ExpectColumns   []string `json:"expect_columns,omitempty"`
-	ExpectFields    []string `json:"expect_fields,omitempty"`
-	ExpectStatus    int      `json:"expect_status,omitempty"`
-	Hash            string   `json:"hash,omitempty"`
-	Steps           []Step   `json:"steps,omitempty"`
+	FormSchema      *ObjectSchema       `json:"form_schema,omitempty"`
+	DiscoverForm    bool                `json:"discover_form,omitempty"`
+	FormRules       map[string][]string `json:"form_rules,omitempty"`
+	Form            *Form               `json:"form,omitempty"`
+	FieldValidation []FieldValidation   `json:"field_validation,omitempty"`
+	Name            string              `json:"name"`
+	Path            string              `json:"path"`
+	Kind            string              `json:"kind,omitempty"`     // dashboard, resource_index, resource_create, resource_view, resource_edit, page, system
+	Resource        string              `json:"resource,omitempty"` // optional resource slug
+	ExpectComponent string              `json:"expect_component,omitempty"`
+	ExpectColumns   []string            `json:"expect_columns,omitempty"`
+	ExpectFields    []string            `json:"expect_fields,omitempty"`
+	ExpectStatus    int                 `json:"expect_status,omitempty"`
+	Hash            string              `json:"hash,omitempty"`
+	Steps           []Step              `json:"steps,omitempty"`
 }
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
-	Action     string `yaml:"action" json:"action"`                             // goto, click, right_click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, slow_network, block_network, clear_network, snap
-	Selector   string `yaml:"selector,omitempty" json:"selector,omitempty"`     // CSS selector (source for drag)
+	Position   string `yaml:"position,omitempty" json:"position,omitempty"`
+	Action     string `yaml:"action" json:"action"`                               // goto, click, right_click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, slow_network, block_network, clear_network, snap
+	Selector   string `yaml:"selector,omitempty" json:"selector,omitempty"`       // CSS selector (source for drag)
 	ToSelector string `yaml:"to_selector,omitempty" json:"to_selector,omitempty"` // Target CSS selector for drag
-	Label      string `yaml:"label,omitempty" json:"label,omitempty"`           // Form field label / aria-label / placeholder / name
-	Text       string `yaml:"text,omitempty" json:"text,omitempty"`             // Button/link visible text
-	Value      string `yaml:"value,omitempty" json:"value,omitempty"`           // Input value, JS expr, expected text, URL substring, key combo, or scroll target
-	Name       string `yaml:"name,omitempty" json:"name,omitempty"`             // Optional snapshot name for "snap"
-	DX         int    `yaml:"dx,omitempty" json:"dx,omitempty"`                 // Horizontal delta for drag/wheel
-	DY         int    `yaml:"dy,omitempty" json:"dy,omitempty"`                 // Vertical delta for drag/wheel
+	Label      string `yaml:"label,omitempty" json:"label,omitempty"`             // Form field label / aria-label / placeholder / name
+	Text       string `yaml:"text,omitempty" json:"text,omitempty"`               // Button/link visible text
+	Value      string `yaml:"value,omitempty" json:"value,omitempty"`             // Input value, JS expr, expected text, URL substring, key combo, or scroll target
+	Name       string `yaml:"name,omitempty" json:"name,omitempty"`               // Optional snapshot name for "snap"
+	DX         int    `yaml:"dx,omitempty" json:"dx,omitempty"`                   // Horizontal delta for drag/wheel
+	DY         int    `yaml:"dy,omitempty" json:"dy,omitempty"`                   // Vertical delta for drag/wheel
 	DurationMs int    `yaml:"duration_ms,omitempty" json:"duration_ms,omitempty"` // Duration for stays (default 500ms)
 }
 

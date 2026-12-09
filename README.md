@@ -15,6 +15,60 @@ Single Go binary — no Node.js or Playwright install required. Loupe drives you
 - **Deeper Framework Integration (Optional)**: `/_loupe/manifest.json` is a plain HTTP JSON contract — **Laravel PHP / Filament PHP, Asaka, Laravel Go, Rails, or any backend** can expose it to unlock automatic route discovery, contract checks, and `--affected` diff runs (even without a manifest, sidebar auto-discovery and `filament.*` / `asaka.*` untranslated-key checks work out of the box; Go apps can also embed `loupetest` directly in `go test`)
 - **Best fit**: Developers iterating on UI with AI coding agents (Claude Code, Codex, Antigravity), teams auditing multi-screen admin panels / LPs across Light/Dark/Mobile, and agencies monitoring client servers + generating HTML/PDF acceptance reports
 
+## Checking forms and generating scenarios
+
+Running check with --url discovers visible text inputs in Chrome, then verifies typing, deleting one character, retyping, and standard constraints in an isolated offline replay. Input verification results are written to shots[].inputs in report.json.
+
+```bash
+go install github.com/qalainau/loupe/cmd/loupe@main
+loupe check --url http://localhost:8000/application
+```
+
+The generate command writes replayable YAML steps from Filament adapter form definitions or the rendered HTML. Generated steps cover moving back and forth across Wizard steps while preserving values, as well as opening and closing modal Actions.
+
+```bash
+loupe generate --url http://localhost:8000/application --out loupe.yaml
+loupe validate --config loupe.yaml
+loupe check --config loupe.yaml
+```
+
+On generic form URLs, generate explores the page in an isolated browser—interacting with controls such as checkboxes, radio buttons, select options, tabs, collapsible sections, context menus, and reordering of HTML draggable items with IDs—and writes observed state changes to YAML as expectations for subsequent runs. Because these expectations reflect current behavior, verify them against your product intent before use. Exploration defaults to 32 transitions per page and a depth of 3, configurable via --max-transitions and --max-depth. Unobservable outcomes and reached budget limits are recorded in notes under --context. To pass specifications or handlers to the AI, specify the target files explicitly with --source.
+
+Running generate with --context prints the form structure and agent instructions to standard output. Give an agent your actual business goal to create JSON scenarios, then import them into YAML with --ai-plan. Regular check runs do not require any AI calls.
+
+```bash
+loupe generate --url http://localhost:8000/application --context \
+  --intent "Revise an earlier answer and verify that the price is retained" > form-context.json
+```
+
+> Read form-context.json and write a scenario to scenarios.json in the specified JSON format where you enter a price, go back to the previous step to edit the SKU, and verify that the price is preserved.
+
+```bash
+loupe generate --url http://localhost:8000/application --ai-plan scenarios.json --out journeys.yaml
+loupe validate --config journeys.yaml
+loupe check --config journeys.yaml
+```
+
+Generated YAML drives the real application, so run validate and check in a test environment. Keep separate tests for internal server-side rules and Canvas gestures.
+
+For automation, pass an executable path to --ai-command. It receives the context JSON on stdin and writes the scenario JSON to stdout.
+
+To use field definitions, install the adapter's dev-main in your local Filament v5 app, register LoupePlugin in your PanelProvider, and pass the panel URL and --route to generate. Earlier releases do not include form metadata even if the plugin is already registered.
+
+```bash
+composer require --dev qalainau/loupe-filament:dev-main
+```
+
+```php
+->plugin(\Loupe\Filament\LoupePlugin::make())
+```
+
+```bash
+loupe generate --url http://localhost:8000/admin --route products-create --out products.yaml
+```
+
+Running `loupe generate --url http://localhost:8000 --route NAME` reads the manifest and, for routes marked for browser discovery, visits the rendered form, combining static adapter discovery with browser inspection. Adapters extract static metadata where available—Next.js and Nuxt `formSchemas`/`formRules` (or zero-schema pages), Laravel literal `FormRequest::rules` arrays, Filament schemas, wizards, and modal actions, Rails unconditional Active Model validations, and Django `FormView.form_class` fields. Discovered server rules help choose test inputs while UI validity checks exercise rendered form constraints, and `--context` prints discovery details and skip notes for dynamic or unsupported patterns.
+
 ## Commands
 
 ```bash

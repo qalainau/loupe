@@ -95,6 +95,7 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 								"cmd":         map[string]any{"type": "string", "description": "Optional local command to start the app before capture"},
 								"resource":    map[string]any{"type": "string", "description": "Optional resource slug to inspect"},
 								"routes":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit routes instead of auto-discovery"},
+								"auto_inputs": map[string]any{"type": "boolean", "description": "Run isolated automatic input checks (default true)"},
 								"dark":        map[string]any{"type": "boolean", "description": "Include dark mode variant"},
 								"mobile":      map[string]any{"type": "boolean", "description": "Include mobile viewport variant"},
 								"rtl":         map[string]any{"type": "boolean", "description": "Include RTL variant"},
@@ -181,7 +182,7 @@ func runCheck(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, err
 	}
-	var opts audit.Options
+	opts := audit.Options{AutoInputs: true}
 	var cfg *config.File
 	var flags = make(map[string]bool)
 	if input.Config != "" {
@@ -191,7 +192,7 @@ func runCheck(ctx context.Context, args json.RawMessage) (any, error) {
 			return nil, err
 		}
 		// Match CLI check defaults for file-driven runs.
-		opts = audit.Options{Dark: true, Mobile: true, ReuseBrowser: true, SessionCache: true, TLSWarnDays: 14}
+		opts = audit.Options{AutoInputs: true, Dark: true, Mobile: true, ReuseBrowser: true, SessionCache: true, TLSWarnDays: 14}
 		cfg.ApplyToOptions(&opts, nil)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(args, &fields); err != nil {

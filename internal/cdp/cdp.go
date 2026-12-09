@@ -306,12 +306,22 @@ func (b *Browser) NewTab() (Target, error) {
 
 // CreateContext creates an isolated incognito BrowserContext inside the shared Chrome process.
 func (b *Browser) CreateContext(ctx context.Context) (string, error) {
+	return b.createContext(ctx, map[string]any{"disposeOnDetach": false})
+}
+
+// CreateReplayContext isolates storage and prevents direct HTTP(S) connections,
+// including loopback requests and connections from child targets.
+func (b *Browser) CreateReplayContext(ctx context.Context) (string, error) {
+	return b.createContext(ctx, map[string]any{"proxyServer": "http://127.0.0.1:0", "proxyBypassList": "<-loopback>"})
+}
+
+func (b *Browser) createContext(ctx context.Context, params map[string]any) (string, error) {
 	cl, err := b.dialBrowser()
 	if err != nil {
 		return "", err
 	}
 	defer cl.Close()
-	raw, err := cl.Call(ctx, "Target.createBrowserContext", map[string]any{"disposeOnDetach": false})
+	raw, err := cl.Call(ctx, "Target.createBrowserContext", params)
 	if err != nil {
 		return "", err
 	}

@@ -16,6 +16,7 @@ import (
 
 // File represents loupe.yaml / loupe.json project configuration.
 type File struct {
+	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	URL         string            `yaml:"url" json:"url"`
@@ -47,6 +48,7 @@ type File struct {
 
 // TargetEntry configures one site/server in a multi-target sweep (`targets:`).
 type TargetEntry struct {
+	AutoInputs      *bool             `yaml:"auto_inputs" json:"auto_inputs"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	Name        string            `yaml:"name" json:"name"`
@@ -252,6 +254,9 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 			opts.Cookies = append(opts.Cookies, audit.CookieSpec{Name: ck.Name, Value: ck.Value})
 		}
 	}
+	if !setFlags["auto-inputs"] && !setFlags["auto_inputs"] && f.AutoInputs != nil {
+		opts.AutoInputs = *f.AutoInputs
+	}
 	if !setFlags["read-only"] && f.ReadOnly {
 		opts.ReadOnly = true
 	}
@@ -374,6 +379,9 @@ func (f *File) BuildTargets(base audit.Options, setFlags map[string]bool) []Reso
 			for _, ck := range te.Cookies {
 				o.Cookies = append(o.Cookies, audit.CookieSpec{Name: ck.Name, Value: ck.Value})
 			}
+		}
+		if !setFlags["auto-inputs"] && !setFlags["auto_inputs"] && te.AutoInputs != nil {
+			o.AutoInputs = *te.AutoInputs
 		}
 		if !setFlags["read-only"] && te.ReadOnly != nil {
 			o.ReadOnly = *te.ReadOnly

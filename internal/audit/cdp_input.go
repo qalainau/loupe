@@ -16,19 +16,25 @@ type point struct {
 }
 
 func elementCenter(ctx context.Context, cl *cdp.Client, sel, label, text string) (point, error) {
+	return elementPoint(ctx, cl, sel, label, text, "")
+}
+
+func elementPoint(ctx context.Context, cl *cdp.Client, sel, label, text, position string) (point, error) {
 	expr := fmt.Sprintf(`(() => {
 		%s
 		const el = findEl(%s, %s, %s);
 		if (!el) return JSON.stringify({ err: 'element not found' });
 		el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 		const r = el.getBoundingClientRect();
-		const x = (Math.max(0,r.left) + Math.min(innerWidth,r.right)) / 2;
-		const y = (Math.max(0,r.top) + Math.min(innerHeight,r.bottom)) / 2;
+		const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
+        const pos=%s;
+        const x = pos==='left' ? left+Math.min(2,(right-left)/2) : pos==='right' ? right-Math.min(2,(right-left)/2) : (left+right)/2;
+        const y = pos==='top' ? top+Math.min(2,(bottom-top)/2) : pos==='bottom' ? bottom-Math.min(2,(bottom-top)/2) : (top+bottom)/2;
 		const hit = document.elementFromPoint(x,y);
 		if (!r.width || !r.height || !el.contains(hit) || el.matches(':disabled'))
 			return JSON.stringify({err:'target is hidden, disabled or covered'});
 		return JSON.stringify({x,y});
-	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text))
+	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text), jsStr(position))
 
 	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
 		"expression":    expr,
@@ -60,6 +66,9 @@ func elementCenter(ctx context.Context, cl *cdp.Client, sel, label, text string)
 // dispatchDrag performs a real CDP mouse drag (mousePressed -> interpolated mouseMoved -> mouseReleased).
 // Works with Pointer Events, Mouse Events, Canvas schedulers, and HTML5/React/Livewire drag & drop.
 func dispatchDrag(ctx context.Context, cl *cdp.Client, from, to point, targetSelector string, steps int) error {
+	return dispatchDragAt(ctx, cl, from, to, targetSelector, "", steps)
+}
+func dispatchDragAt(ctx context.Context, cl *cdp.Client, from, to point, targetSelector, position string, steps int) error {
 	if steps < 4 {
 		steps = 8
 	}
@@ -81,7 +90,7 @@ func dispatchDrag(ctx context.Context, cl *cdp.Client, from, to point, targetSel
 		}); err != nil {
 			return err
 		}
-		p, err := elementCenter(ctx, cl, targetSelector, "", "")
+		p, err := elementPoint(ctx, cl, targetSelector, "", "", position)
 		if err != nil {
 			_, _ = cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": from.X, "y": from.Y, "button": "left"})
 			return err

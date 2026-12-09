@@ -64,6 +64,21 @@ export function buildNuxtManifest(options = {}) {
       }
     }
   }
+  // The rendered page includes client components, imported fields and runtime conditions.
+  // Keep documented server constraints separate from observed HTML attributes.
+  for (let i = 0; i < routes.length; i++) {
+    const route = routes[i];
+    const rules = options.formRules?.[route.path] ?? route.form_rules;
+    const schema = options.formSchemas?.[route.path] ?? route.form_schema;
+    routes[i] = { ...route, discover_form: route.discover_form ?? true };
+    if (schema !== undefined) routes[i].form_schema = schema;
+    if (rules) {
+      routes[i].form_rules = rules;
+    }
+    if (rules || schema !== undefined) {
+      routes[i].hash = createHash('sha256').update(JSON.stringify([route.hash, rules, schema])).digest('hex').slice(0, 16);
+    }
+  }
   routes.sort((a, b) => a.path.localeCompare(b.path));
 
   return {

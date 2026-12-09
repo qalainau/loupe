@@ -15,6 +15,60 @@ Web アプリや管理画面（Laravel Go / Asaka / Filament / Inertia / React �
 - **さらに深い自動連携**：`/_loupe/manifest.json` は言語非依存の HTTP JSON プロトコルなので、**Laravel PHP / Filament PHP・Asaka・Laravel Go・Rails などどの BE でも** 1 エンドポイント返すだけで全ルート自動発見・ロール別検証・`--affected` 差分実行に対応します（マニフェスト無しでもサイドバー自動巡回＋`filament.*` 未翻訳キー検知が標準動作。Go プロジェクトは `loupetest` でも直接呼び出し可能）
 - **特におすすめ**：AI エージェント（Claude Code / Codex / Antigravity）で UI を直す開発者、管理画面・業務アプリ・LP を Light/Dark/Mobile で一括検品したい方、複数本番サーバを定期監視＋検収 HTML レポートを出したい方
 
+## フォームの点検とシナリオ生成
+
+check を --url 付きで実行すると、Chrome で表示可能なテキスト入力を見つけ、隔離されたオフライン再生で入力・一文字削除・再入力と標準の制約を確かめます。入力検証の結果は report.json の shots[].inputs に記録されます。
+
+```bash
+go install github.com/qalainau/loupe/cmd/loupe@main
+loupe check --url http://localhost:8000/application
+```
+
+generate コマンドは、Filament アダプターのフォーム定義または表示時の HTML から再実行可能な YAML 手順を生成します。生成される手順には、Wizard の往復と入力値の保持、モーダル Action を開いて閉じる操作が含まれます。
+
+```bash
+loupe generate --url http://localhost:8000/application --out loupe.yaml
+loupe validate --config loupe.yaml
+loupe check --config loupe.yaml
+```
+
+汎用フォームURLでは、generate が隔離したブラウザ上でチェックボックス・ラジオ・選択肢、タブや折り畳み、コンテキストメニュー、IDを持つHTMLドラッグ項目の並べ替えなどを探索し、観測した状態の変化を次回の期待結果としてYAML化します。現状の挙動を基にするため、製品の意図と照合してから利用してください。標準の探索はページごとに32操作、深さ3で、--max-transitions と --max-depth で調整できます。観測不能な結果や予算上限への到達は --context の notes に記録されます。AIに仕様やハンドラを伝えるには、--source で対象ファイルを明示してください。
+
+generate に --context を付けて実行すると、フォームの構造とエージェント用指示が標準出力へ出ます。エージェントに実際の業務目的を伝えて JSON シナリオを生成させ、--ai-plan で YAML に取り込みます。通常の check 実行に AI 呼び出しは不要です。
+
+```bash
+loupe generate --url http://localhost:8000/application --context \
+  --intent "Revise an earlier answer and verify that the price is retained" > form-context.json
+```
+
+> form-context.json を読み、価格を入力したあと前のステップに戻って SKU を修正しても価格が保持されるシナリオを、指定の JSON 形式で scenarios.json に保存してください。
+
+```bash
+loupe generate --url http://localhost:8000/application --ai-plan scenarios.json --out journeys.yaml
+loupe validate --config journeys.yaml
+loupe check --config journeys.yaml
+```
+
+生成した YAML は本物のアプリを操作するため、テスト環境で validate と check を実行してください。サーバー内部固有のルールや Canvas ジェスチャーには別途テストを用意してください。
+
+自動化時は --ai-command に実行ファイルのパスを指定できます。標準入力からコンテキスト JSON を受け取り、標準出力へシナリオ JSON を出力します。
+
+フィールド定義を使うには、ローカル開発環境の Filament v5 アプリにアダプターの dev-main を入れ、PanelProvider に LoupePlugin を登録したうえで、generate にパネル URL と --route を指定します。すでに登録済みでも古いリリースにはフォームメタデータが含まれません。
+
+```bash
+composer require --dev qalainau/loupe-filament:dev-main
+```
+
+```php
+->plugin(\Loupe\Filament\LoupePlugin::make())
+```
+
+```bash
+loupe generate --url http://localhost:8000/admin --route products-create --out products.yaml
+```
+
+`loupe generate --url http://localhost:8000 --route NAME` を実行すると、マニフェストを読み取り、ブラウザ探索の対象ルートでは描画済みのフォームにアクセスし、各アダプタの静的解析とブラウザ探索を組み合わせてテストを生成します。Next.js・Nuxt の `formSchemas`／`formRules`（スキーマ未指定ページにも対応）、Laravel のリテラルな `FormRequest::rules` 配列、Filament のスキーマ・ウィザード・モーダルアクション、Rails の無条件な Active Model 制約、Django の `FormView.form_class` フィールドを自動で読み取れます。取得したサーバ側のルールはテスト入力の選定に役立ち、UI の妥当性チェックはブラウザ上の描画制約を検証するため、動的ルールや未対応パターンの扱いを含めた探索詳細とスキップメモは `--context` で確認してください。
+
 ## 主なコマンド
 
 ```bash

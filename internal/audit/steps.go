@@ -184,7 +184,7 @@ func runSteps(
 				sel = `button[type="submit"], input[type="submit"]`
 			}
 			var pt point
-			pt, err = elementCenter(ctx, cl, sel, st.Label, st.Text)
+			pt, err = elementPoint(ctx, cl, sel, st.Label, st.Text, st.Position)
 			if err == nil {
 				err = dispatchClick(ctx, cl, pt, st.Action)
 			}
@@ -215,16 +215,18 @@ func runSteps(
 				%s
 				const el = findEl(%s, %s, %s);
 				if (!el || el.tagName !== 'SELECT') return 'select not found: ' + %s;
+                if (el.matches(':disabled,[aria-disabled=true]') || !el.getClientRects().length || getComputedStyle(el).visibility==='hidden') return 'select is disabled or hidden';
 				const want = %s;
 				let matched = false;
 				for (const opt of el.options) {
 					if (opt.value === want || (opt.text || '').trim().toLowerCase() === want.trim().toLowerCase()) {
-						el.value = opt.value;
-						matched = true;
+						if(opt.matches(':disabled') || opt.hidden || opt.closest('optgroup[hidden]')) continue;
+                        el.value = opt.value;
+                        matched = true;
 						break;
 					}
 				}
-				if (!matched) el.value = want;
+				if (!matched) return 'no enabled matching option';
 				el.dispatchEvent(new Event('input', { bubbles: true }));
 				el.dispatchEvent(new Event('change', { bubbles: true }));
 				return '';
@@ -248,7 +250,7 @@ func runSteps(
 				err = fmt.Errorf("drag source %s: %w", stepTargetSummary(st), pErr)
 			} else {
 				to := point{X: from.X + float64(st.DX), Y: from.Y + float64(st.DY)}
-				if err = dispatchDrag(ctx, cl, from, to, st.ToSelector, 10); err == nil {
+				if err = dispatchDragAt(ctx, cl, from, to, st.ToSelector, st.Position, 10); err == nil {
 					time.Sleep(35 * time.Millisecond)
 					settle()
 				}
@@ -281,6 +283,12 @@ func runSteps(
 			}
 
 		case "press":
+			if st.Selector != "" || st.Label != "" || st.Text != "" {
+				err = evalStepJS(ctx, cl, fmt.Sprintf(`(()=>{%s;const el=findEl(%s,%s,%s);if(!el)return 'key target unavailable';el.focus();return document.activeElement===el?'':'key target not focused'})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
+				if err != nil {
+					break
+				}
+			}
 			key := st.Value
 			if key == "" {
 				key = "Enter"
@@ -331,6 +339,19 @@ func runSteps(
 				check();
 			})`, dur, st.Value, jsStr(st.Value)))
 
+		case "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected", "assert_order", "assert_inside":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+                const e=document.querySelector(%s),action=%s;
+                if(!e)return 'assertion target missing';
+                const order=%s;
+                if(action==='assert_order'){
+                    const nodes=JSON.parse(order).map(s=>document.querySelector(s));
+                    return nodes.every((n,i)=>n && n.parentElement===e && (!i || (nodes[i-1].compareDocumentPosition(n)&4)))?'':'unexpected item order';
+                }
+                if(action==='assert_inside')return document.querySelector(%s)?.contains(e)?'':'unexpected drop location';
+                const properties={assert_checked:e.checked===true,assert_unchecked:e.checked===false,assert_enabled:!e.matches(':disabled,[aria-disabled=true]'),assert_disabled:e.matches(':disabled,[aria-disabled=true]'),assert_open:e.open===true,assert_closed:e.open===false,assert_expanded:e.getAttribute('aria-expanded')==='true',assert_collapsed:e.getAttribute('aria-expanded')==='false',assert_selected:e.getAttribute('aria-selected')==='true'};
+                return properties[action]?'':'unexpected control state: '+action
+            })()`, jsStr(st.Selector), jsStr(st.Action), jsStr(st.Value), jsStr(st.ToSelector)))
 		case "assert_invalid", "assert_valid":
 			wantValid := st.Action == "assert_valid"
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
@@ -377,17 +398,19 @@ func runSteps(
 				check();
 			})`, jsStr(st.Value)))
 
-		case "wait_selector":
+		case "wait_selector", "wait_visible", "wait_hidden":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
 				const sel = %s;
 				const deadline = Date.now() + 4000;
 				const check = () => {
-					if (document.querySelector(sel)) return resolve('');
+					const el = document.querySelector(sel);
+                    const visible = !!(el?.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+                    if (%s === 'wait_selector' ? el : visible === (%s === 'wait_visible')) return resolve('');
 					if (Date.now() > deadline) return resolve('timed out waiting for selector: ' + sel);
 					setTimeout(check, 35);
 				};
 				check();
-			})`, jsStr(st.Selector)))
+			})`, jsStr(st.Selector), jsStr(st.Action), jsStr(st.Action)))
 
 		case "assert_text":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
