@@ -27,6 +27,7 @@ func Run(ctx context.Context, opts Options) error {
 		opts.Interval = 5 * time.Minute
 	}
 
+	var webhookState, desktopState incidents
 	cycle := 0
 	execOne := func() {
 		cycle++
@@ -34,15 +35,25 @@ func Run(ctx context.Context, opts Options) error {
 		if opts.OnCycle != nil {
 			opts.OnCycle(cycle, sweep)
 		}
-		if ShouldNotify(sweep, opts.Notify.NotifyOn) {
-			if opts.Notify.Webhook != "" {
-				if err := SendWebhook(ctx, opts.Notify.Webhook, sweep); err != nil && opts.OnAlertErr != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if opts.Notify.Webhook != "" {
+			alert, next := webhookState.changes(sweep, opts.Notify.NotifyOn)
+			if len(alert.Targets) > 0 {
+				if err := SendWebhook(ctx, opts.Notify.Webhook, alert); err == nil {
+					webhookState = next
+				} else if opts.OnAlertErr != nil {
 					opts.OnAlertErr(err)
 				}
 			}
-			if opts.Notify.NotifyOS {
-				SendOSNotification("Loupe Alert", FormatAlertText(sweep))
+		}
+		if opts.Notify.NotifyOS {
+			alert, next := desktopState.changes(sweep, opts.Notify.NotifyOn)
+			if len(alert.Targets) > 0 {
+				SendOSNotification("Loupe Watch", FormatAlertText(alert))
 			}
+			desktopState = next
 		}
 	}
 

@@ -142,7 +142,7 @@ func runSteps(
 	ctx context.Context,
 	cl *cdp.Client,
 	baseURL string,
-	steps []manifest.Step,
+	spec ShotSpec,
 	inflightCount func() int,
 	netIntercept *networkInterceptor,
 	filmstrip bool,
@@ -162,7 +162,7 @@ func runSteps(
 		}
 	}
 
-	for i, st := range steps {
+	for i, st := range spec.Steps {
 		t0 := time.Now()
 		res := StepResult{Action: st.Action, Target: stepTargetSummary(st), OK: true}
 		var err error
@@ -173,24 +173,21 @@ func runSteps(
 			if tryInertiaNavigate(ctx, cl, targetURL) {
 				time.Sleep(35 * time.Millisecond)
 				settle()
-			} else if _, err = cl.Call(ctx, "Page.navigate", map[string]any{"url": targetURL}); err == nil {
+			} else if err = navigate(ctx, cl, targetURL); err == nil {
 				time.Sleep(50 * time.Millisecond)
 				settle()
 			}
 
-		case "click", "submit":
+		case "click", "submit", "dblclick", "right_click":
 			sel := st.Selector
 			if st.Action == "submit" && sel == "" && st.Text == "" && st.Label == "" {
 				sel = `button[type="submit"], input[type="submit"]`
 			}
-			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				%s
-				const el = findEl(%s, %s, %s);
-				if (!el) return 'clickable not found: ' + %s;
-				el.scrollIntoView({ block: 'center' });
-				el.click();
-				return '';
-			})()`, locateElementJS, jsStr(sel), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st))))
+			var pt point
+			pt, err = elementCenter(ctx, cl, sel, st.Label, st.Text)
+			if err == nil {
+				err = dispatchClick(ctx, cl, pt, st.Action)
+			}
 			if err == nil {
 				time.Sleep(40 * time.Millisecond)
 				settle()
@@ -245,39 +242,24 @@ func runSteps(
 				return '';
 			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), want))
 
-		case "dblclick":
-			pt, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
-			if pErr != nil {
-				err = fmt.Errorf("dblclick target %s: %w", stepTargetSummary(st), pErr)
-			} else if err = dispatchDblClick(ctx, cl, pt); err == nil {
-				time.Sleep(30 * time.Millisecond)
-				settle()
-			}
-
 		case "drag":
 			from, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
 			if pErr != nil {
 				err = fmt.Errorf("drag source %s: %w", stepTargetSummary(st), pErr)
 			} else {
-				var to point
-				if st.ToSelector != "" {
-					to, err = elementCenter(ctx, cl, st.ToSelector, "", "")
-				} else {
-					to = point{X: from.X + float64(st.DX), Y: from.Y + float64(st.DY)}
-				}
-				if err == nil {
-					if err = dispatchDrag(ctx, cl, from, to, 10); err == nil {
-						time.Sleep(35 * time.Millisecond)
-						settle()
-					}
+				to := point{X: from.X + float64(st.DX), Y: from.Y + float64(st.DY)}
+				if err = dispatchDrag(ctx, cl, from, to, st.ToSelector, 10); err == nil {
+					time.Sleep(35 * time.Millisecond)
+					settle()
 				}
 			}
 
 		case "wheel":
-			pt := point{X: 720, Y: 450}
+			pt := point{X: float64(spec.Width) / 2, Y: float64(spec.Height) / 2}
 			if st.Selector != "" || st.Label != "" || st.Text != "" {
-				if c, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text); pErr == nil {
-					pt = c
+				pt, err = elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
+				if err != nil {
+					break
 				}
 			}
 			if err = dispatchWheel(ctx, cl, pt, st.DX, st.DY); err == nil {
@@ -312,17 +294,17 @@ func runSteps(
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => { %s; return ''; })()`, st.Value))
 
 		case "assert_eval":
-			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				const ok = Boolean((%s));
+			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`(async () => {
+				const ok = Boolean(await (%s));
 				return ok ? '' : ('assert_eval failed: ' + %s);
 			})()`, st.Value, jsStr(st.Value)))
 
 		case "wait_fn":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
 				const deadline = Date.now() + 4000;
-				const check = () => {
+				const check = async () => {
 					try {
-						if (Boolean((%s))) return resolve('');
+							if (Boolean(await (%s))) return resolve('');
 					} catch (_) {}
 					if (Date.now() > deadline) return resolve('timed out waiting for fn: ' + %s);
 					setTimeout(check, 35);

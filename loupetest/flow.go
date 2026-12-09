@@ -93,6 +93,12 @@ func (f *FlowBuilder) ClickSelector(selector string) *FlowBuilder {
 	return f
 }
 
+// RightClick opens the context menu at the matched element.
+func (f *FlowBuilder) RightClick(selector string) *FlowBuilder {
+	f.steps = append(f.steps, manifest.Step{Action: "right_click", Selector: selector})
+	return f
+}
+
 func (f *FlowBuilder) DblClick(selector string) *FlowBuilder {
 	f.steps = append(f.steps, manifest.Step{Action: "dblclick", Selector: selector})
 	return f

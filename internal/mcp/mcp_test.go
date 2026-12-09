@@ -39,3 +39,14 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 		t.Fatalf("expected 2 tools (loupe_check, loupe_diff), got %d", len(listResp.Result.Tools))
 	}
 }
+
+func TestCheckConfigOnlyReportsMissingFile(t *testing.T) {
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"loupe_check","arguments":{"config":"missing-test-config.yaml"}}}`
+	var out bytes.Buffer
+	if err := Serve(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "missing-test-config.yaml") || !strings.Contains(out.String(), `"isError":true`) {
+		t.Fatal(out.String())
+	}
+}

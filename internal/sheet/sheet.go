@@ -23,6 +23,7 @@ type Tile struct {
 type DiffResult struct {
 	Name          string  `json:"name"`
 	Changed       bool    `json:"changed"`
+	IgnoredPixels int `json:"ignored_pixels,omitempty"`
 	ChangedPixels int     `json:"changed_pixels"`
 	TotalPixels   int     `json:"total_pixels"`
 	DiffPercent   float64 `json:"diff_percent"`
@@ -119,7 +120,11 @@ func ComparePNG(name, basePath, curPath, diffPath string, thresholdPct float64) 
 	if err != nil {
 		return DiffResult{}, err
 	}
-	res := CompareImages(name, baseImg, curImg, thresholdPct)
+	rects, err := readMasks(basePath, curPath)
+	if err != nil {
+		return DiffResult{}, err
+	}
+	res := compareImages(name, baseImg, curImg, thresholdPct, rects)
 	if diffPath != "" && res.DiffImage != nil {
 		var buf bytes.Buffer
 		if err := png.Encode(&buf, res.DiffImage); err != nil {
@@ -135,6 +140,10 @@ func ComparePNG(name, basePath, curPath, diffPath string, thresholdPct float64) 
 
 // CompareImages compares two images pixel-by-pixel with minor anti-aliasing tolerance.
 func CompareImages(name string, baseImg, curImg image.Image, thresholdPct float64) DiffResult {
+	return compareImages(name, baseImg, curImg, thresholdPct, nil)
+}
+
+func compareImages(name string, baseImg, curImg image.Image, thresholdPct float64, rects []image.Rectangle) DiffResult {
 	bb := baseImg.Bounds()
 	cb := curImg.Bounds()
 	w := max(bb.Dx(), cb.Dx())
@@ -142,6 +151,8 @@ func CompareImages(name string, baseImg, curImg image.Image, thresholdPct float6
 	sizeMismatch := bb.Dx() != cb.Dx() || bb.Dy() != cb.Dy()
 
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	mask := pixelMask(out.Bounds(), rects)
+	ignored := 0
 	changed := 0
 	total := w * h
 
@@ -149,6 +160,11 @@ func CompareImages(name string, baseImg, curImg image.Image, thresholdPct float6
 
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
+			if mask != nil && mask.Pix[y*mask.Stride+x] != 0 {
+				ignored++
+				out.SetRGBA(x, y, color.RGBA{80,80,80,255})
+				continue
+			}
 			inBase := x < bb.Dx() && y < bb.Dy()
 			inCur := x < cb.Dx() && y < cb.Dy()
 			if !inBase || !inCur {
@@ -173,6 +189,7 @@ func CompareImages(name string, baseImg, curImg image.Image, thresholdPct float6
 		}
 	}
 
+	total -= ignored
 	pct := 0.0
 	if total > 0 {
 		pct = math.Round((float64(changed)/float64(total)*100)*1000) / 1000
@@ -181,6 +198,7 @@ func CompareImages(name string, baseImg, curImg image.Image, thresholdPct float6
 		Name:          name,
 		Changed:       sizeMismatch || (changed > 0 && pct >= thresholdPct),
 		ChangedPixels: changed,
+		IgnoredPixels: ignored,
 		TotalPixels:   total,
 		DiffPercent:   pct,
 		SizeMismatch:  sizeMismatch,

@@ -16,6 +16,8 @@ import (
 
 // File represents loupe.yaml / loupe.json project configuration.
 type File struct {
+	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
+	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	URL         string            `yaml:"url" json:"url"`
 	OutDir      string            `yaml:"out_dir" json:"out_dir"`
 	Cmd         string            `yaml:"cmd" json:"cmd"`
@@ -45,6 +47,8 @@ type File struct {
 
 // TargetEntry configures one site/server in a multi-target sweep (`targets:`).
 type TargetEntry struct {
+	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
+	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	Name        string            `yaml:"name" json:"name"`
 	URL         string            `yaml:"url" json:"url"`
 	OutDir      string            `yaml:"out_dir" json:"out_dir"`
@@ -111,17 +115,9 @@ var DefaultNames = []string{"loupe.yaml", "loupe.yml", "loupe.json"}
 // Load reads a loupe config file from explicitPath or searches DefaultNames in cwd.
 // Returns (nil, "", nil) if no config file exists and explicitPath == "".
 func Load(explicitPath string) (*File, string, error) {
-	path := explicitPath
+	path := configPath(explicitPath)
 	if path == "" {
-		for _, name := range DefaultNames {
-			if _, err := os.Stat(name); err == nil {
-				path = name
-				break
-			}
-		}
-		if path == "" {
-			return nil, "", nil
-		}
+		return nil, "", nil
 	}
 
 	b, err := os.ReadFile(path)
@@ -132,6 +128,9 @@ func Load(explicitPath string) (*File, string, error) {
 	// Expand ${VAR} references from process env and optional local .env.loupe (never committed).
 	dotEnv := loadDotEnv(filepath.Join(filepath.Dir(path), ".env.loupe"))
 	expanded := os.Expand(string(b), func(key string) string {
+		if key == "$" {
+			return "$"
+		}
 		if v, ok := os.LookupEnv(key); ok {
 			return v
 		}
@@ -149,6 +148,18 @@ func Load(explicitPath string) (*File, string, error) {
 		}
 	}
 	return &cfg, path, nil
+}
+
+func configPath(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	for _, name := range DefaultNames {
+		if _, err := os.Stat(name); err == nil {
+			return name
+		}
+	}
+	return ""
 }
 
 func loadDotEnv(path string) map[string]string {
@@ -175,6 +186,12 @@ func loadDotEnv(path string) map[string]string {
 func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	if f == nil {
 		return
+	}
+	if f.Viewports != nil {
+		opts.Viewports = f.Viewports
+	}
+	if f.IgnoreSelectors != nil {
+		opts.IgnoreSelectors = f.IgnoreSelectors
 	}
 	if !setFlags["url"] && f.URL != "" {
 		opts.BaseURL = f.URL
@@ -291,6 +308,12 @@ func (f *File) BuildTargets(base audit.Options, setFlags map[string]bool) []Reso
 			}
 		}
 		o := base
+		if te.Viewports != nil {
+			o.Viewports = te.Viewports
+		}
+		if te.IgnoreSelectors != nil {
+			o.IgnoreSelectors = te.IgnoreSelectors
+		}
 		o.Project = name
 		o.BaseURL = te.URL
 		o.Routes = nil

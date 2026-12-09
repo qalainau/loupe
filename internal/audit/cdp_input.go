@@ -20,9 +20,14 @@ func elementCenter(ctx context.Context, cl *cdp.Client, sel, label, text string)
 		%s
 		const el = findEl(%s, %s, %s);
 		if (!el) return JSON.stringify({ err: 'element not found' });
-		el.scrollIntoView({ block: 'center', inline: 'center' });
+		el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 		const r = el.getBoundingClientRect();
-		return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+		const x = (Math.max(0,r.left) + Math.min(innerWidth,r.right)) / 2;
+		const y = (Math.max(0,r.top) + Math.min(innerHeight,r.bottom)) / 2;
+		const hit = document.elementFromPoint(x,y);
+		if (!r.width || !r.height || !el.contains(hit) || el.matches(':disabled'))
+			return JSON.stringify({err:'target is hidden, disabled or covered'});
+		return JSON.stringify({x,y});
 	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text))
 
 	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
@@ -54,7 +59,7 @@ func elementCenter(ctx context.Context, cl *cdp.Client, sel, label, text string)
 
 // dispatchDrag performs a real CDP mouse drag (mousePressed -> interpolated mouseMoved -> mouseReleased).
 // Works with Pointer Events, Mouse Events, Canvas schedulers, and HTML5/React/Livewire drag & drop.
-func dispatchDrag(ctx context.Context, cl *cdp.Client, from, to point, steps int) error {
+func dispatchDrag(ctx context.Context, cl *cdp.Client, from, to point, targetSelector string, steps int) error {
 	if steps < 4 {
 		steps = 8
 	}
@@ -68,6 +73,21 @@ func dispatchDrag(ctx context.Context, cl *cdp.Client, from, to point, steps int
 	}); err != nil {
 		return err
 	}
+	if targetSelector != "" {
+		// Begin the gesture before revealing a distant drop target. Revealing it
+		// earlier invalidates the source coordinates on scrollable pages.
+		if _, err := cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
+			"type": "mouseMoved", "x": from.X + 8, "y": from.Y, "button": "left", "buttons": 1,
+		}); err != nil {
+			return err
+		}
+		p, err := elementCenter(ctx, cl, targetSelector, "", "")
+		if err != nil {
+			_, _ = cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": from.X, "y": from.Y, "button": "left"})
+			return err
+		}
+		to = p
+	}
 	for i := 1; i <= steps; i++ {
 		t := float64(i) / float64(steps)
 		cx := from.X + (to.X-from.X)*t
@@ -79,21 +99,38 @@ func dispatchDrag(ctx context.Context, cl *cdp.Client, from, to point, steps int
 		}
 		time.Sleep(12 * time.Millisecond)
 	}
+	// Entering a small target on the final move delivers dragenter. Chromium
+	// needs a further dragover for the page to accept an HTML5 drop.
+	if _, err := cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseMoved", "x": to.X, "y": to.Y, "button": "left", "buttons": 1,
+	}); err != nil {
+		return err
+	}
 	_, err := cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
 		"type": "mouseReleased", "x": to.X, "y": to.Y, "button": "left", "buttons": 0, "clickCount": 1,
 	})
 	return err
 }
 
-func dispatchDblClick(ctx context.Context, cl *cdp.Client, p point) error {
-	for clickCount := 1; clickCount <= 2; clickCount++ {
+func dispatchClick(ctx context.Context, cl *cdp.Client, p point, action string) error {
+	button, buttons, count := "left", 1, 1
+	if action == "right_click" {
+		button, buttons = "right", 2
+	}
+	if action == "dblclick" {
+		count = 2
+	}
+	if _, err := cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": p.X, "y": p.Y}); err != nil {
+		return err
+	}
+	for clickCount := 1; clickCount <= count; clickCount++ {
 		if _, err := cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
-			"type": "mousePressed", "x": p.X, "y": p.Y, "button": "left", "buttons": 1, "clickCount": clickCount,
+			"type": "mousePressed", "x": p.X, "y": p.Y, "button": button, "buttons": buttons, "clickCount": clickCount,
 		}); err != nil {
 			return err
 		}
 		if _, err := cl.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
-			"type": "mouseReleased", "x": p.X, "y": p.Y, "button": "left", "buttons": 0, "clickCount": clickCount,
+			"type": "mouseReleased", "x": p.X, "y": p.Y, "button": button, "buttons": 0, "clickCount": clickCount,
 		}); err != nil {
 			return err
 		}

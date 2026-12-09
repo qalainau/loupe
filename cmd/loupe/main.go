@@ -29,6 +29,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "validate":
+		if err := runValidate(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "loupe validate: %v\n", err)
+			os.Exit(1)
+		}
 	case "init":
 		if err := runInit(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "loupe init: %v\n", err)
@@ -83,6 +88,7 @@ Usage:
   loupe <command> [flags]
 
 Commands:
+  validate  Validate configuration before capture
   init    Create a starter loupe.yaml config file in the current directory
   check   Capture routes (or multi-site targets:) in parallel, run DOM audits, and render a Contact Sheet PNG
   watch   Periodically patrol one or more servers and alert via Webhook / OS notification on issues
@@ -105,6 +111,25 @@ func (m *multiFlag) String() string { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error {
 	*m = append(*m, v)
 	return nil
+}
+
+func runValidate(args []string) error {
+	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
+	path := fs.String("config", "", "Loupe YAML or JSON config file (auto-detected if omitted)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("use --config PATH to select a config file")
+	}
+	name, err := config.Validate(*path)
+	if err == nil {
+		fmt.Printf("Valid configuration: %s\n", name)
+	}
+	return err
 }
 
 func runInit(args []string) error {

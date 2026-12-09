@@ -122,3 +122,25 @@ func TestWatchLoopAndWebhook(t *testing.T) {
 		t.Fatalf("unexpected webhook alert text: %q", lastText)
 	}
 }
+
+func TestIncidentTransitionsByTarget(t *testing.T) {
+	var state incidents
+	for _, tc := range []struct {
+		a, b string
+		want string
+	}{
+		{"PASS", "PASS", ""}, {"FAIL", "PASS", "a:incident"}, {"FAIL", "WARN", "b:incident"},
+		{"PASS", "WARN", "a:recovered"}, {"PASS", "PASS", "b:recovered"}, {"PASS", "PASS", ""},
+	} {
+		report := &SweepReport{Targets: []TargetResult{{Name: "a", Status: tc.a}, {Name: "b", Status: tc.b}}}
+		changes, next := state.changes(report, "warn")
+		var events []string
+		for _, target := range changes.Targets {
+			events = append(events, target.Name+":"+target.Event)
+		}
+		if strings.Join(events, ",") != tc.want {
+			t.Fatalf("%s/%s: got %v want %q", tc.a, tc.b, events, tc.want)
+		}
+		state = next
+	}
+}

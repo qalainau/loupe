@@ -52,6 +52,38 @@ loupe watch --config servers.yaml --interval 10m --webhook https://hooks.slack.c
 loupe stop
 ```
 
+## Capture settings
+
+Configure targets, masked regions, named viewports, and interaction steps in `loupe.yaml`.
+
+```yaml
+url: http://localhost:8000
+ignore_selectors: [".clock"]
+viewports:
+  - name: tablet-dark
+    width: 768
+    height: 1024
+    dark: true
+  - name: phone-rtl
+    width: 390
+    height: 844
+    mobile: true
+    rtl: true
+routes:
+  - path: /
+    steps:
+      - action: right_click
+        selector: ".menu-trigger"
+```
+
+Defining named viewports replaces the default variants. Sequences made entirely of assertions and waits run on every named viewport. All other sequences run once on the first named viewport. Interactive flows can trigger context menus with the `right_click` step shown above.
+
+Captured PNGs retain their original pixels, and when a selector matches, Loupe saves its bounds in a `*.png.mask.json` file beside the image. Keep these files with the PNGs for `loupe diff`.
+
+Check the file locally with `loupe validate --config loupe.yaml`, or call the MCP `loupe_check` tool with `{"config":"loupe.yaml"}`.
+
+In watch mode, `fail` and `warn` send notifications on status changes and recovery. The `always` mode sends a notification on every sweep.
+
 ## Go Test Integration (`loupetest`)
 
 ```go

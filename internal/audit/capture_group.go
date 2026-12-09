@@ -1,12 +1,9 @@
 package audit
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"image/png"
 	"net/url"
 	"os"
 	"os/exec"
@@ -328,11 +325,13 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 	defer close(stopEv)
 
 	if opts.ReadOnly {
-		_ = netIntercept.enableReadOnly(ctx, cl)
+		if err := netIntercept.enableReadOnly(ctx, cl); err != nil {
+			return failAll(err)
+		}
 	}
 
 	loadStarted := time.Now()
-	if _, err := cl.Call(ctx, "Page.navigate", map[string]any{"url": grp.url}); err != nil {
+	if err := navigate(ctx, cl, grp.url); err != nil {
 		return failAll(err)
 	}
 	select {
@@ -410,28 +409,12 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		var auditData DOMAudit
 		_ = json.Unmarshal([]byte(evalWrap.Result.Value), &auditData)
 
-		unlock := browser.LockCapture()
-		capCtx, capCancel := context.WithTimeout(ctx, 8*time.Second)
-		_, _ = cl.Call(capCtx, "Page.bringToFront", nil)
-		shotRaw, err := cl.Call(capCtx, "Page.captureScreenshot", map[string]any{"format": "png"})
-		capCancel()
-		unlock()
+		imgPath := filepath.Join(opts.OutDir, sp.Name+".png")
+		decoded, err := writeScreenshot(ctx, browser, cl, imgPath, opts.IgnoreSelectors)
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"screenshot error: " + err.Error()}}}
 			continue
 		}
-		var shotWrap struct {
-			Data string `json:"data"`
-		}
-		_ = json.Unmarshal(shotRaw, &shotWrap)
-		pngBytes, err := base64.StdEncoding.DecodeString(shotWrap.Data)
-		if err != nil {
-			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"decode png: " + err.Error()}}}
-			continue
-		}
-		imgPath := filepath.Join(opts.OutDir, sp.Name+".png")
-		_ = os.WriteFile(imgPath, pngBytes, 0o644)
-		decoded, _ := png.Decode(bytes.NewReader(pngBytes))
 
 		evMu.Lock()
 		cErrs := append([]string(nil), consoleErrors...)

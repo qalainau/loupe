@@ -138,3 +138,20 @@ func TestAffectedRechecksLegacyCache(t *testing.T) {
 		t.Fatal("legacy cache cannot confirm a successful capture")
 	}
 }
+
+func TestNamedViewportsPreserveAssertionsWithoutRepeatingWrites(t *testing.T) {
+	views := []Viewport{{Name: "tablet", Width: 768, Height: 1024, Dark: true}, {Name: "phone", Width: 390, Height: 844, RTL: true, Mobile: true}}
+	for _, tc := range []struct {
+		action    string
+		secondary int
+	}{{"assert_selector", 1}, {"wait_text", 1}, {"click", 0}} {
+		spec := ShotSpec{Name: "orders", Steps: []manifest.Step{{Action: tc.action}}}
+		variants := viewportSpecs(spec, views)
+		if len(variants) != 2 || variants[0].Name != "orders-tablet" || variants[0].Width != 768 || !variants[0].Dark || variants[1].Height != 844 || !variants[1].RTL || !variants[1].Mobile || len(variants[0].Steps) != 1 || len(variants[1].Steps) != tc.secondary {
+			t.Fatalf("%s: unexpected variants: %+v", tc.action, variants)
+		}
+	}
+	if err := ValidateViewports(append(views, views[0])); err == nil {
+		t.Fatal("duplicate output names accepted")
+	}
+}

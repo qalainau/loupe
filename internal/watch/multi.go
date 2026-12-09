@@ -16,6 +16,7 @@ type Target struct {
 
 // TargetResult holds the outcome for a single target in a sweep.
 type TargetResult struct {
+	Event string `json:"event,omitempty"`
 	Name       string        `json:"name"`
 	URL        string        `json:"url"`
 	Status     string        `json:"status"` // PASS, WARN, FAIL, ERROR

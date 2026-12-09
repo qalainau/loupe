@@ -12,4 +12,4 @@ jobs:
           go-version-file: go.mod
       - run: go build -o "$RUNNER_TEMP/loupe" ./cmd/loupe
       - run: '"$RUNNER_TEMP/loupe" version'
-      - run: go test ./cmd/loupe ./internal/audit ./internal/report
+      - run: go test ./...

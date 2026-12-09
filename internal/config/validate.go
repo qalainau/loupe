@@ -1,0 +1,117 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/qalainau/loupe/internal/audit"
+	"gopkg.in/yaml.v3"
+)
+
+// Validate checks a file locally, without starting its command or visiting its URLs.
+func Validate(explicit string) (string, error) {
+	path := configPath(explicit)
+	if path == "" {
+		return "", errors.New("no loupe.yaml, loupe.yml or loupe.json found")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return path, err
+	}
+	env := loadDotEnv(filepath.Join(filepath.Dir(path), ".env.loupe"))
+	var missing []string
+	expanded := os.Expand(string(raw), func(key string) string {
+		if key == "$" {
+			return "$"
+		}
+		if value, ok := os.LookupEnv(key); ok {
+			return value
+		}
+		if value, ok := env[key]; ok {
+			return value
+		}
+		missing = append(missing, key)
+		return fmt.Sprintf("__LOUPE_MISSING_%d__", len(missing))
+	})
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(expanded), &doc); err != nil {
+		return path, fmt.Errorf("%s: %w", path, err)
+	}
+	var issues []error
+	if len(missing) > 0 {
+		var visit func(*yaml.Node)
+		visit = func(n *yaml.Node) {
+			if n.Kind == yaml.ScalarNode {
+				for i, name := range missing {
+					if strings.Contains(n.Value, fmt.Sprintf("__LOUPE_MISSING_%d__", i+1)) {
+						issues = append(issues, fmt.Errorf("line %d: environment variable %s is unset", n.Line, name))
+					}
+				}
+			}
+			for _, child := range n.Content {
+				visit(child)
+			}
+		}
+		visit(&doc)
+	}
+	if strings.EqualFold(filepath.Ext(path), ".json") && !json.Valid([]byte(expanded)) {
+		issues = append(issues, errors.New("invalid JSON"))
+	}
+	var cfg File
+	decoder := yaml.NewDecoder(strings.NewReader(expanded))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		issues = append(issues, err)
+	}
+	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
+		issues = append(issues, errors.New("expected a single configuration document"))
+	}
+	validateRoutes := func(prefix string, routes []RouteEntry) {
+		for i, r := range routes {
+			if r.Path == "" {
+				issues = append(issues, fmt.Errorf("%sroutes[%d].path is required", prefix, i))
+			}
+			for j, step := range r.Steps {
+				if !knownAction(step.Action) {
+					issues = append(issues, fmt.Errorf("%sroutes[%d].steps[%d].action: unknown action %q", prefix, i, j, step.Action))
+				}
+			}
+		}
+	}
+	validateRoutes("", cfg.Routes)
+	if err := audit.ValidateViewports(cfg.Viewports); err != nil {
+		issues = append(issues, err)
+	}
+	for i, t := range cfg.Targets {
+		prefix := fmt.Sprintf("targets[%d].", i)
+		if t.URL == "" {
+			issues = append(issues, fmt.Errorf("%surl is required", prefix))
+		}
+		validateRoutes(prefix, t.Routes)
+		if err := audit.ValidateViewports(t.Viewports); err != nil {
+			issues = append(issues, fmt.Errorf("%s%w", prefix, err))
+		}
+	}
+	if err := errors.Join(issues...); err != nil {
+		return path, fmt.Errorf("%s: %w", path, err)
+	}
+	return path, nil
+}
+
+func knownAction(action string) bool {
+	switch action {
+	case "goto", "click", "right_click", "submit", "fill", "select", "check", "uncheck", "dblclick", "drag",
+		"wheel", "type", "press", "eval", "assert_eval", "wait_fn", "stays", "assert_invalid",
+		"assert_valid", "scroll", "wait_text", "wait_selector", "assert_text", "assert_no_text",
+		"assert_selector", "assert_url", "assert_value", "assert_no_overflow", "slow_network",
+		"block_network", "clear_network", "snap":
+		return true
+	}
+	return false
+}

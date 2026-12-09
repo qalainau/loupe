@@ -58,6 +58,38 @@ loupe watch --config servers.yaml --interval 10m --webhook https://hooks.slack.c
 loupe stop
 ```
 
+## 撮影設定
+
+`loupe.yaml` に対象 URL、マスク対象セレクター、名前付きビューポート、操作ステップを記述します。
+
+```yaml
+url: http://localhost:8000
+ignore_selectors: [".clock"]
+viewports:
+  - name: tablet-dark
+    width: 768
+    height: 1024
+    dark: true
+  - name: phone-rtl
+    width: 390
+    height: 844
+    mobile: true
+    rtl: true
+routes:
+  - path: /
+    steps:
+      - action: right_click
+        selector: ".menu-trigger"
+```
+
+名前付きビューポートを定義すると、既定のバリアントが置き換わります。アサーションと待機だけで構成されたシーケンスは、すべての名前付きビューポートで実行されます。それ以外のシーケンスは、最初の名前付きビューポートで 1 回だけ実行されます。コンテキストメニューを開く操作は、上記の `right_click` ステップで記述します。
+
+保存される PNG は元のピクセルをそのまま保持し、セレクターに一致する領域がある場合は `*.png.mask.json` が PNG の隣に並びます。差分を比較するときは両方を一緒にコピーしてください。
+
+設定の検証には `loupe validate --config loupe.yaml` を実行します。MCP から実行するときは `loupe_check` に `{"config":"loupe.yaml"}` を渡します。
+
+ウォッチ実行では、`fail` モードと `warn` モードが状態変化と復旧時に通知を送ります。`always` モードはすべてのスイープで通知を送ります。
+
 ## 複数サーバ一括チェック＆定期監視（`targets:` + `loupe watch`）
 
 ```yaml

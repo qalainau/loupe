@@ -40,6 +40,10 @@ func FormatAlertText(sweep *SweepReport) string {
 	fmt.Fprintf(&b, "Loupe Watch: %d PASS / %d WARN / %d FAIL / %d ERROR (%dms)",
 		sweep.Summary.Pass, sweep.Summary.Warn, sweep.Summary.Fail, sweep.Summary.Error, sweep.TotalDurationMs)
 	for _, t := range sweep.Targets {
+		if t.Event == "recovered" {
+			fmt.Fprintf(&b, "\n- [RECOVERED] %s (%s): %s", t.Name, t.URL, t.Status)
+			continue
+		}
 		if t.Status == "PASS" {
 			continue
 		}
@@ -103,4 +107,34 @@ func sanitizeAppleScript(s string) string {
 		s = s[:217] + "..."
 	}
 	return s
+}
+
+// changes returns the notifications and the state to remember after delivery.
+// A site is identified by name and URL so two checks may share a hostname.
+type incidentKey struct{ name, url string }
+type incidents map[incidentKey]string
+
+func (previous incidents) changes(sweep *SweepReport, mode string) (*SweepReport, incidents) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	next := make(incidents)
+	alert := *sweep
+	alert.Targets = nil
+	for _, t := range sweep.Targets {
+		key := incidentKey{t.Name, t.URL}
+		active := t.Status == "FAIL" || t.Status == "ERROR" || (t.Status == "WARN" && (mode == "warn" || mode == "always"))
+		old := previous[key]
+		if active {
+			next[key] = t.Status
+		}
+		switch {
+		case active && old != t.Status:
+			t.Event = "incident"
+		case !active && old != "":
+			t.Event = "recovered"
+		case mode != "always":
+			continue
+		}
+		alert.Targets = append(alert.Targets, t)
+	}
+	return &alert, next
 }

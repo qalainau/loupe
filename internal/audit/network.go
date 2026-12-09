@@ -57,10 +57,9 @@ func (n *networkInterceptor) addRule(ctx context.Context, cl *cdp.Client, r netR
 
 func (n *networkInterceptor) clear(ctx context.Context, cl *cdp.Client) error {
 	n.mu.Lock()
-	wasEnabled := n.enabled
+	wasEnabled := n.enabled && !n.readOnly
 	n.rules = nil
-	n.readOnly = false
-	n.enabled = false
+	n.enabled = n.readOnly
 	n.mu.Unlock()
 
 	if wasEnabled {

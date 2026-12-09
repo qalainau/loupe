@@ -8,6 +8,8 @@ import (
 	"io"
 
 	"github.com/qalainau/loupe/internal/audit"
+	"github.com/qalainau/loupe/internal/config"
+	"github.com/qalainau/loupe/internal/watch"
 )
 
 type rpcRequest struct {
@@ -87,6 +89,7 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
+								"config":      map[string]any{"type": "string", "description": "Path to loupe.yaml or loupe.json, including routes, personas, and targets"},
 								"url":         map[string]any{"type": "string", "description": "Base URL to inspect (e.g. http://localhost:8000/admin)"},
 								"out_dir":     map[string]any{"type": "string", "description": "Output directory (default .loupe/latest)"},
 								"cmd":         map[string]any{"type": "string", "description": "Optional local command to start the app before capture"},
@@ -100,7 +103,7 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 								"password":    map[string]any{"type": "string", "description": "Optional login password"},
 								"concurrency": map[string]any{"type": "integer", "description": "Parallel tabs (default 4)"},
 							},
-							"required": []string{"url"},
+							"anyOf": []map[string]any{{"required": []string{"url"}}, {"required": []string{"config"}}},
 						},
 					},
 					{
@@ -130,11 +133,7 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 		}
 		switch params.Name {
 		case "loupe_check":
-			var opts audit.Options
-			if err := json.Unmarshal(params.Arguments, &opts); err != nil {
-				return toolErr(req.ID, err)
-			}
-			rep, err := audit.Run(ctx, opts)
+			rep, err := runCheck(ctx, params.Arguments)
 			if err != nil {
 				return toolErr(req.ID, err)
 			}
@@ -173,6 +172,55 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)},
 		}
 	}
+}
+
+func runCheck(ctx context.Context, args json.RawMessage) (any, error) {
+	var input struct {
+		Config string `json:"config"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, err
+	}
+	var opts audit.Options
+	var cfg *config.File
+	var flags = make(map[string]bool)
+	if input.Config != "" {
+		var err error
+		cfg, _, err = config.Load(input.Config)
+		if err != nil {
+			return nil, err
+		}
+		// Match CLI check defaults for file-driven runs.
+		opts = audit.Options{Dark: true, Mobile: true, ReuseBrowser: true, SessionCache: true, TLSWarnDays: 14}
+		cfg.ApplyToOptions(&opts, nil)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(args, &fields); err != nil {
+			return nil, err
+		}
+		for key := range fields {
+			flags[key] = true
+		}
+		if flags["routes"] {
+			opts.RouteSpecs = nil
+		}
+	}
+	if err := json.Unmarshal(args, &opts); err != nil {
+		return nil, err
+	}
+	if cfg != nil && len(cfg.Targets) > 0 && !flags["url"] {
+		if flags["routes"] {
+			return nil, fmt.Errorf("configure routes per target or specify url")
+		}
+		var targets []watch.Target
+		for _, t := range cfg.BuildTargets(opts, flags) {
+			targets = append(targets, watch.Target{Name: t.Name, Options: t.Options})
+		}
+		if len(targets) == 0 {
+			return nil, fmt.Errorf("no configured target has a URL")
+		}
+		return watch.RunSweep(ctx, targets, cfg.Watch.Concurrency, nil), nil
+	}
+	return audit.Run(ctx, opts)
 }
 
 func toolOK(id any, text string) rpcResponse {

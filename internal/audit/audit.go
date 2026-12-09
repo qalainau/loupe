@@ -1,13 +1,10 @@
 package audit
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +23,8 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
+	Viewports []Viewport `json:"viewports,omitempty"`
+	IgnoreSelectors []string `json:"ignore_selectors,omitempty"`
 	Project     string            `json:"project,omitempty"`
 	BaseURL     string            `json:"url"`
 	OutDir      string            `json:"out_dir,omitempty"`
@@ -188,6 +187,12 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if opts.BaseURL == "" {
 		return nil, fmt.Errorf("url is required")
 	}
+	if err := ValidateViewports(opts.Viewports); err != nil {
+		return nil, err
+	}
+	if len(opts.Viewports) > 0 {
+		opts.Dark, opts.Mobile, opts.RTL = false, false, false
+	}
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 8
 	}
@@ -281,6 +286,12 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		saveHashes func([]ShotResult) error
 	)
 
+	var discoveryVariants []ShotSpec
+	captureDiscovery := func(spec ShotSpec) (ShotResult, error) {
+		variants := viewportSpecs(spec, opts.Viewports)
+		discoveryVariants = append(discoveryVariants, variants[1:]...)
+		return captureShot(ctx, browser, variants[0], opts)
+	}
 	if len(opts.RouteSpecs) > 0 {
 		mode = "config"
 		specs = buildSpecsFromManifest(baseURL, &manifest.Manifest{
@@ -315,6 +326,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			framework = m.Framework
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
+				if len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 {
+					identity, _ := json.Marshal([]any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors})
+					m.AssetsHash = string(identity)
+				}
 				affectedRoutes, saveHashes = filterAffectedRoutes(m, filepath.Join(filepath.Dir(opts.OutDir), "manifest-hashes.json"))
 				mCopy := *m
 				mCopy.Routes = affectedRoutes
@@ -324,7 +339,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		} else {
 			// Generic auto-discovery fallback
 			dashSpec := ShotSpec{Name: "home", URL: baseURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
-			dashRes, err := captureShot(ctx, browser, dashSpec, opts)
+			dashRes, err := captureDiscovery(dashSpec)
 			if err != nil {
 				return nil, fmt.Errorf("capture home: %w", err)
 			}
@@ -364,7 +379,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				if slug != "" {
 					idxURL := baseURL + "/" + slug
 					idxSpec := ShotSpec{Name: slug + "-index", URL: idxURL, Width: 1440, Height: 900, WaitMs: opts.WaitMs + 100}
-					idxRes, err := captureShot(ctx, browser, idxSpec, opts)
+					idxRes, err := captureDiscovery(idxSpec)
 					if err != nil {
 						return nil, fmt.Errorf("capture %s index: %w", slug, err)
 					}
@@ -388,6 +403,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 	}
 
+	if len(opts.Viewports) > 0 {
+		expanded := discoveryVariants
+		for _, spec := range specs {
+			expanded = append(expanded, viewportSpecs(spec, opts.Viewports)...)
+		}
+		specs = expanded
+	}
 	if len(opts.Personas) > 0 && len(specs) > 0 {
 		specs = expandSpecsForPersonas(specs, opts.Personas, personaContexts)
 	}
@@ -769,6 +791,24 @@ func applyHeadersAndCookies(ctx context.Context, cl *cdp.Client, targetURL strin
 	}
 }
 
+// Chrome returns network failures in the navigation result, even when the CDP call succeeds.
+func navigate(ctx context.Context, cl *cdp.Client, url string) error {
+	raw, err := cl.Call(ctx, "Page.navigate", map[string]any{"url": url})
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		ErrorText string `json:"errorText"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return err
+	}
+	if reply.ErrorText != "" {
+		return fmt.Errorf("navigation failed: %s", reply.ErrorText)
+	}
+	return nil
+}
+
 func waitForLoad(ctx context.Context, cl *cdp.Client, timeout time.Duration) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -1143,10 +1183,12 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	defer close(stopEv)
 
 	if opts.ReadOnly {
-		_ = netIntercept.enableReadOnly(ctx, cl)
+		if err := netIntercept.enableReadOnly(ctx, cl); err != nil {
+			return ShotResult{}, err
+		}
 	}
 
-	if _, err := cl.Call(ctx, "Page.navigate", map[string]any{"url": spec.URL}); err != nil {
+	if err := navigate(ctx, cl, spec.URL); err != nil {
 		return ShotResult{}, err
 	}
 
@@ -1188,29 +1230,11 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	var stepFailures []string
 	if len(spec.Steps) > 0 {
 		snapFn := func(snapName string) (string, error) {
-			unlock := browser.LockCapture()
-			capCtx, capCancel := context.WithTimeout(ctx, 8*time.Second)
-			_, _ = cl.Call(capCtx, "Page.bringToFront", nil)
-			raw, err := cl.Call(capCtx, "Page.captureScreenshot", map[string]any{"format": "png"})
-			capCancel()
-			unlock()
-			if err != nil {
-				return "", err
-			}
-			var sw struct {
-				Data string `json:"data"`
-			}
-			if err := json.Unmarshal(raw, &sw); err != nil {
-				return "", err
-			}
-			b, err := base64.StdEncoding.DecodeString(sw.Data)
-			if err != nil {
-				return "", err
-			}
 			p := filepath.Join(opts.OutDir, spec.Name+"-"+snapName+".png")
-			return p, os.WriteFile(p, b, 0o644)
+			_, err := writeScreenshot(ctx, browser, cl, p, opts.IgnoreSelectors)
+			return p, err
 		}
-		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec.Steps, inflightCount, netIntercept, opts.Filmstrip, snapFn)
+		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
 	}
 
@@ -1230,33 +1254,11 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	var audit DOMAudit
 	_ = json.Unmarshal([]byte(evalWrap.Result.Value), &audit)
 
-	// Serialize bringToFront + captureScreenshot with a bounded per-shot timeout
-	// to avoid Chromium headless compositor tiling glitches without risking deadlocks.
-	unlock := browser.LockCapture()
-	capCtx, capCancel := context.WithTimeout(ctx, 8*time.Second)
-	_, _ = cl.Call(capCtx, "Page.bringToFront", nil)
-	shotRaw, err := cl.Call(capCtx, "Page.captureScreenshot", map[string]any{"format": "png"})
-	capCancel()
-	unlock()
-	if err != nil {
-		return ShotResult{}, err
-	}
-	var shotWrap struct {
-		Data string `json:"data"`
-	}
-	if err := json.Unmarshal(shotRaw, &shotWrap); err != nil {
-		return ShotResult{}, err
-	}
-	pngBytes, err := base64.StdEncoding.DecodeString(shotWrap.Data)
-	if err != nil {
-		return ShotResult{}, err
-	}
-
 	imgPath := filepath.Join(opts.OutDir, spec.Name+".png")
-	if err := os.WriteFile(imgPath, pngBytes, 0o644); err != nil {
+	decoded, err := writeScreenshot(ctx, browser, cl, imgPath, opts.IgnoreSelectors)
+	if err != nil {
 		return ShotResult{}, err
 	}
-	decoded, _ := png.Decode(bytes.NewReader(pngBytes))
 
 	evMu.Lock()
 	cErrs := append([]string(nil), consoleErrors...)
