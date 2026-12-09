@@ -40,9 +40,14 @@
   }
   .brand { font-weight: 800; font-size: 18px; display: flex; align-items: center; gap: 10px; }
   .pill { font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: rgba(56,189,248,.14); color: var(--accent); border: 1px solid rgba(56,189,248,.35); }
-  .nav-links { display: flex; gap: 18px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+  .nav-links { display: flex; gap: 16px; font-size: 13px; color: var(--muted); flex-wrap: wrap; align-items: center; }
   .nav-links a { color: var(--muted); font-weight: 600; }
   .nav-links a:hover { color: var(--text); text-decoration: none; }
+  .lang-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; background: var(--surface); font-size: 12px; font-weight: 700; }
+  .lang-switch a, .lang-switch span { padding: 3px 10px; line-height: 1.4; }
+  .lang-switch .active { background: var(--accent); color: #0b1120; }
+  .lang-switch a { color: var(--muted); }
+  .lang-switch a:hover { color: var(--text); text-decoration: none; }
 
   .container { max-width: 1120px; margin: 0 auto; padding: 48px 24px 96px; }
   .hero {
@@ -142,6 +147,10 @@
       <a href="#watch">監視・レポート</a>
       <a href="#pro">Loupe Proビューア</a>
       <a href="#video">解説動画</a>
+      <div class="lang-switch" aria-label="Language switcher">
+        <a href="index.html">EN</a>
+        <span class="active">日本語</span>
+      </div>
     </div>
   </div>
 </nav>
