@@ -790,8 +790,25 @@ const auditJS = `(() => {
     if (!label) emptyButtons++;
   }
 
-  // Detect stuck loading/spinner text
-  const stuckLoading = /(?:読み込み中|集計しています|Loading\.\.\.)/.test(text);
+  // Detect stuck visible loading/spinner text (ignoring screen-reader-only / 1x1 hidden nodes)
+  let stuckLoading = false;
+  const loadRe = /(?:読み込み中|集計しています|Loading\.\.\.)/;
+  if (loadRe.test(text)) {
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!loadRe.test(node.nodeValue || '')) continue;
+      const el = node.parentElement;
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) continue;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+      if (el.closest('.sr-only, .fi-sr-only, [aria-hidden="true"]')) continue;
+      stuckLoading = true;
+      break;
+    }
+  }
 
   // Detect large white background leaks when dark mode is active
   let darkWhiteLeaks = 0;

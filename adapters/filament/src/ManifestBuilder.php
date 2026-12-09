@@ -38,10 +38,13 @@ class ManifestBuilder
         // 1. Custom Pages & Dashboard
         foreach ($this->panel->getPages() as $pageClass) {
             try {
-                $slug = method_exists($pageClass, 'getSlug') ? (string) $pageClass::getSlug($this->panel) : '';
-                $path = $slug === '' ? ($prefix === '' ? '/' : $prefix) : $prefix . '/' . ltrim($slug, '/');
-                $isDashboard = $slug === '' || str_ends_with($pageClass, '\\Dashboard');
-                $name = $isDashboard ? 'dashboard' : $this->slugToName($slug);
+                $routePath = method_exists($pageClass, 'getRoutePath')
+                    ? (string) $pageClass::getRoutePath($this->panel)
+                    : (method_exists($pageClass, 'getSlug') ? '/' . ltrim((string) $pageClass::getSlug($this->panel), '/') : '/');
+                $trimmed = trim($routePath, '/');
+                $path = $trimmed === '' ? ($prefix === '' ? '/' : $prefix) : $prefix . '/' . $trimmed;
+                $isDashboard = $trimmed === '' || str_ends_with($pageClass, '\\Dashboard');
+                $name = $isDashboard ? 'dashboard' : $this->slugToName($trimmed);
 
                 $routes[] = [
                     'name' => $name,
