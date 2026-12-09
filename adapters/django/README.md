@@ -2,6 +2,12 @@
 
 Zero-config `/_loupe/manifest.json` adapter for **Django 4 / 5**.
 
+## Install
+
+```bash
+pip install loupe-django
+```
+
 ## Setup (1 line)
 
 In `urls.py`:

@@ -84,7 +84,7 @@ When a framework adapter serves `GET {prefix}/_loupe/manifest.json`, Loupe autom
 | **Next.js** (App & Pages Router) | `npm install -D loupe-next` ([npm](https://www.npmjs.com/package/loupe-next)) | `export const GET = createLoupeManifestHandler()` |
 | **Nuxt 3 / 4** | `npm install -D loupe-nuxt` ([npm](https://www.npmjs.com/package/loupe-nuxt)) | `export default defineEventHandler(createLoupeNuxtHandler())` |
 | **Ruby on Rails 7 / 8** | `gem "loupe-rails", group: [:development, :test]` ([RubyGems](https://rubygems.org/gems/loupe-rails)) | `mount Loupe::Rails::Engine => "/_loupe"` |
-| **Django 4 / 5** | [`adapters/django`](adapters/django/README.md) (`loupe-django`) | `path("_loupe/", include("loupe_django.urls"))` |
+| **Django 4 / 5** | `pip install loupe-django` ([PyPI](https://pypi.org/project/loupe-django/)) | `path("_loupe/", include("loupe_django.urls"))` |
 | **Asaka / Laravel Go** | Built-in (`panel.WithLoupe(...)`) + [`loupetest`](loupetest/) | 1-line `panel.WithLoupe(...)` |
 
 - Expected Inertia component names per route
