@@ -1,6 +1,6 @@
 # Loupe
 
-[日本語 README](README.ja.md) | [Illustrated Guide & Video (JP)](docs/guide.html)
+[日本語 README](README.ja.md) | [Full Guide, Video & Loupe Pro Waitlist (warpui.com/loupe)](https://warpui.com/loupe)
 
 AI-first visual testing CLI and MCP server for web apps and admin panels (Laravel Go, Laravel Rust, Filament, Asaka, Inertia, and any HTTP app).
 

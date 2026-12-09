@@ -1,6 +1,6 @@
 # Loupe（ルーペ）
 
-[English README](README.md) | [画像・動画付き完全ガイド (docs/guide.html)](docs/guide.html)
+[English README](README.md) | [動画・図解ガイド ＆ Loupe Pro 事前登録 (warpui.com/loupe)](https://warpui.com/loupe)
 
 Web アプリや管理画面（Laravel Go / Asaka / Filament / Inertia / React など、あらゆる HTTP アプリ）向けの、**AI ファースト超高速ブラウザ視覚・操作テスト CLI & MCP サーバー**です。
 
