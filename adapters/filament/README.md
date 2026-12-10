@@ -59,7 +59,9 @@ it('passes Loupe visual audit across all admin screens', function () {
 
 ## 主な機能
 - **本番安全**：デフォルトで `local` / `testing` 環境のみ有効（`APP_ENV=production` では自動で 404）
-- **自動発見**：`$panel->getResources()` と `$panel->getPages()` から一覧・作成・先頭レコードの詳細/編集ルートを自動列挙
+- **自動発見**：`$panel->getPages()` のページと、`$panel->getResources()` の各 Resource が `getPages()` に登録したすべてのページ（一覧・作成・詳細・編集に加え、`/products/actions` のような独自ページ）を列挙します。`{record}` を含むページは先頭レコードで解決します（`sampleFirstRecord(false)` では解決しません）。同じパスのページは 1 回だけ載せます。
+- **解決できないページは `skipped_routes` へ**：`{instance}` のようなサンプル値のないルートパラメータを持つページは、`{…}` のままのパスを出さず、マニフェストの `skipped_routes: [{path, reason}]` に理由付きで載せます。Loupe はこれらにアクセスせず、レポートに載せます。
+- **テナント付きパネル**：`$panel->hasTenancy()` のパネルでは、マニフェストのリクエストがログイン済みで、そのユーザーにテナントがあるとき、ユーザーの既定テナント（なければ `getTenants()` の先頭）のルートキー（`tenantSlugAttribute` と `tenantRoutePrefix` を反映）を、パネルのパスとページの間に入れます。ゲストのリクエストやテナントがないユーザーでは、誤ったパスを出す代わりに、すべてのページを理由付きで `skipped_routes` に載せます。設定の `headers` / `cookies`（または `--cookie`）でログインした状態でマニフェストを取得してください。
 - **変更画面だけの `--affected` 実行**：各 Resource クラスと Pages クラスのファイルハッシュ＋ビルド済みアセットハッシュを自動計算
 - **モーダル内の検査（looks `modals`）**：入れてある Filament に `mountedFromUrl` の守り（`vendor/filament/actions/src/Concerns/InteractsWithActions.php`）があるときだけ、`modals`（`param: action`・`table_param: tableAction`・`scope: .fi-modal-window`・`discover: filament`・`none_state`）を出します。守りが無い Filament では、モーダルの無いアクションを URL から開くと実行されてデータが変わるので、`modals` は出しません。モーダルの無いアクション（書き出し・保存など）は FAIL にならず「モーダル無し」として数えます。
 - **マルチロール対応**：`LoupePlugin::make()->personas([...])` で複数権限のヘッダ/Cookie を定義可能

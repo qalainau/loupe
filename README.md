@@ -146,6 +146,20 @@ Captured PNGs retain their original pixels, and when a selector matches, Loupe s
 
 Check the file locally with `loupe validate --config loupe.yaml`, or call the MCP `loupe_check` tool with `{"config":"loupe.yaml"}`.
 
+### Skipping pages on purpose (`skip:`)
+
+Some manifest routes should not be captured: a page that is a 403 for the default user, or a link that switches the signed-in user. List them with a reason:
+
+```yaml
+skip:
+  - page: /admin/audit-log
+    reason: 403 for the default user
+  - page: /admin/impersonate/*
+    reason: switches the signed-in user
+```
+
+`page` is matched against the route path without query string or fragment (`/admin/users?tab=a` and `/admin/users#action` both match `/admin/users`). A trailing `*` matches every path with that prefix. An entry without a non-empty `reason` is ignored, and `loupe validate` prints a warning for it. Skipped pages are not captured. The report lists each one (route and reason) in `skipped_routes`, together with the pages a manifest could not resolve (see below).
+
 In watch mode, `fail` and `warn` send notifications on status changes and recovery. The `always` mode sends a notification on every sweep.
 
 ## Looks checks (`looks:`)
@@ -241,6 +255,7 @@ When a framework adapter serves `GET {prefix}/_loupe/manifest.json`, Loupe autom
 - Expected resource columns & form fields
 - Multi-persona (role) sweeps via headers/cookies
 - HTTP `Server-Timing` telemetry alongside screenshots
+- `skipped_routes: [{path, reason}]`: pages the adapter found but could not turn into a path Loupe can visit (for example a route parameter with no sample value). They are not requested; the report copies them into its own `skipped_routes`, next to the pages dropped by `skip:`.
 
 ## What Loupe Checks
 

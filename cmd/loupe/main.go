@@ -148,7 +148,10 @@ func runValidate(args []string) error {
 	if fs.NArg() != 0 {
 		return errors.New("use --config PATH to select a config file")
 	}
-	name, err := config.Validate(*path)
+	name, warnings, err := config.ValidateWithWarnings(*path)
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "loupe: warning: %s\n", w)
+	}
 	if err == nil {
 		fmt.Printf("Valid configuration: %s\n", name)
 	}

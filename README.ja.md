@@ -152,6 +152,20 @@ routes:
 
 設定の検証には `loupe validate --config loupe.yaml` を実行します。MCP から実行するときは `loupe_check` に `{"config":"loupe.yaml"}` を渡します。
 
+### 意図してページを除外する（`skip:`）
+
+マニフェストのルートのうち、撮影したくないものがあります（たとえば既定ユーザーでは 403 になるページや、ログイン中のユーザーを切り替えてしまうリンク）。理由を付けて列挙します。
+
+```yaml
+skip:
+  - page: /admin/audit-log
+    reason: 既定ユーザーでは 403 になる
+  - page: /admin/impersonate/*
+    reason: ログイン中のユーザーを切り替えるリンク
+```
+
+`page` はクエリ文字列とフラグメントを除いたルートのパスと照合します（`/admin/users?tab=a` や `/admin/users#action` は `/admin/users` に一致します）。末尾の `*` は、その前置きで始まるすべてのパスに一致します。`reason` が空のエントリは無視され、`loupe validate` が警告を出します。除外したページは撮影されません。レポートの `skipped_routes` に、各ページ（ルートと理由）が載ります。マニフェストが解決できなかったページ（下記）も同じ欄に載ります。
+
 ウォッチ実行では、`fail` モードと `warn` モードが状態変化と復旧時に通知を送ります。`always` モードはすべてのスイープで通知を送ります。
 
 ## 複数サーバ一括チェック＆定期監視（`targets:` + `loupe watch`）
@@ -276,6 +290,7 @@ suite.Run()
 - リソースの想定カラム・フォーム項目
 - 複数ロール（権限）別の `BrowserContext` 隔離テスト
 - HTTP `Server-Timing` とスキーマハッシュによる差分実行（`--affected`）
+- `skipped_routes: [{path, reason}]`：アダプタが見つけたが、Loupe がアクセスできるパスにできなかったページ（たとえばサンプル値のないルートパラメータ）。リクエストはせず、レポートの `skipped_routes` に、`skip:` で除外したページと並べて載せます。
 
 ## 自動検知する項目
 
