@@ -169,7 +169,30 @@ class ManifestBuilder
             ];
         }
 
+        // Filament's own CJK translations (and FilePond's labels) are not the plugin's; the cjk-space check skips them.
+        $vendor = $this->vendorTexts();
+        if ($vendor !== []) {
+            $looks['vendor_texts'] = $vendor;
+        }
+
         return $looks;
+    }
+
+    /**
+     * @return array<string, array<int, string>>
+     */
+    protected function vendorTexts(): array
+    {
+        if (array_intersect($this->locales, VendorTexts::LOCALES) === []) {
+            return [];
+        }
+        try {
+            $vendorDir = function_exists('base_path') ? base_path('vendor') : dirname((string) (new \ReflectionClass(Panel::class))->getFileName(), 4);
+
+            return VendorTexts::collect($vendorDir, $this->locales);
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     protected function firstRecord(string $resourceClass): ?\Illuminate\Database\Eloquent\Model

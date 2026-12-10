@@ -5,9 +5,11 @@ declare(strict_types=1);
 // Standalone test for the --affected hashing (no Laravel or Filament needed): php adapters/filament/tests/verify.php
 require __DIR__ . '/../src/Fingerprint.php';
 require __DIR__ . '/../src/DependencyHasher.php';
+require __DIR__ . '/../src/VendorTexts.php';
 
 use Loupe\Filament\DependencyHasher;
 use Loupe\Filament\Fingerprint;
+use Loupe\Filament\VendorTexts;
 
 function check(bool $ok, string $what): void
 {
@@ -115,5 +117,25 @@ $assetHash = function () use ($root): string {
 $a1 = $assetHash();
 file_put_contents($root . '/plugin.js', 'b');
 check($assetHash() !== $a1, 'a changed plugin asset changes the hash');
+
+// Vendor texts: only strings where a CJK character touches a space, flattened from nested lang arrays.
+$vendor = $root . '/vendor';
+mkdir($vendor . '/filament/actions/resources/lang/ja/nested', 0777, true);
+mkdir($vendor . '/filament/actions/resources/lang/zh_CN', 0777, true);
+mkdir($vendor . '/filament/actions/resources/lang/de', 0777, true);
+mkdir($vendor . '/filament/forms/dist/components', 0777, true);
+file_put_contents($vendor . '/filament/actions/resources/lang/ja/create.php', "<?php return ['label' => ':label 作成', 'plain' => '作成', 'latin' => 'Create :label', 'nested' => ['deep' => ['x' => '<b>削除</b> :count 件']]];");
+file_put_contents($vendor . '/filament/actions/resources/lang/ja/nested/more.php', "<?php return ['a' => '会議室 作成'];");
+file_put_contents($vendor . '/filament/actions/resources/lang/zh_CN/create.php', "<?php return ['label' => '创建 :label'];");
+file_put_contents($vendor . '/filament/actions/resources/lang/de/create.php', "<?php return ['label' => ':label erstellen'];");
+file_put_contents($vendor . '/filament/forms/dist/components/file-upload.js', 'var Ar={labelIdle:\'\\u62D6\\u653E\\u6587\\u4EF6\\uFF0C\\u6216\\u8005 <span class="filepond--label-action"> \\u6D4F\\u89C8 </span>\',x:1};var Mr={labelIdle:"Drag & Drop"};export{a as default};var q={ja:Mr,zh_CN:Ar}');
+$found = VendorTexts::collect($vendor, ['ja', 'zh_CN', 'de', 'zh_TW']);
+check(in_array(':label 作成', $found['ja'], true) && in_array('会議室 作成', $found['ja'], true), 'ja lang files (nested folders) are read');
+check(in_array('削除 :count 件', $found['ja'], true), 'nested arrays are flattened and tags stripped');
+check(! in_array('作成', $found['ja'], true) && ! in_array('Create :label', $found['ja'], true), 'strings without a CJK-space pair are left out');
+check(in_array('创建 :label', $found['zh_CN'], true), 'zh_CN lang file is read');
+check(in_array('拖放文件，或者 浏览', $found['zh_CN'], true), 'the FilePond label of the locale is read from file-upload.js');
+check(! isset($found['de']) && ! isset($found['zh_TW']), 'other locales and locales without matching strings are absent');
+check(VendorTexts::collect($root . '/nope', ['ja']) === [], 'a missing vendor directory gives nothing');
 
 echo "FILAMENT_ADAPTER_UNIT_OK\n";

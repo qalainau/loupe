@@ -15,6 +15,10 @@ type Looks struct {
 	DarkClass      string       `json:"dark_class,omitempty" yaml:"dark_class,omitempty"`
 	Baseline       string       `json:"baseline,omitempty" yaml:"baseline,omitempty"`
 	Allow          []LooksAllow `json:"allow,omitempty" yaml:"allow,omitempty"`
+	// VendorTexts lists, per locale, strings that come from the framework's own translation files. The cjk-space check
+	// ignores a block whose whole text matches one of them (`:name` placeholders match any text). Lists of a manifest
+	// and of loupe.yaml are joined per locale.
+	VendorTexts map[string][]string `json:"vendor_texts,omitempty" yaml:"vendor_texts,omitempty"`
 
 	Contrast *LooksContrast `json:"contrast,omitempty" yaml:"contrast,omitempty"`
 	Modals   *LooksModals   `json:"modals,omitempty" yaml:"modals,omitempty"`
@@ -105,6 +109,12 @@ func MergeLooks(defaults, override *Looks) *Looks {
 			out.Baseline = l.Baseline
 		}
 		out.Allow = append(out.Allow, l.Allow...)
+		for locale, texts := range l.VendorTexts {
+			if out.VendorTexts == nil {
+				out.VendorTexts = map[string][]string{}
+			}
+			out.VendorTexts[locale] = append(out.VendorTexts[locale], texts...)
+		}
 		if l.Contrast != nil {
 			c := LooksContrast{}
 			if out.Contrast != nil {

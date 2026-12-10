@@ -192,6 +192,8 @@ looks:
   desktop_locales: [de, fr]    # "desktop" という名前のビューポートでも流す
   dark_class: dark             # 任意。ダークのバリアントで <html> に付くクラス
   baseline: looks-known.json
+  vendor_texts:                # フレームワーク自身の訳。cjk-space はこの文と全体が一致するブロックを見ない
+    ja: [':label 作成']        # `:name` の形のプレースホルダーは何にでも一致する
   allow:
     - {page: /reports/print, check: light-box, selector: .app-paper, reason: "紙は白でよい"}
   contrast:                    # スコープの中の axe-core color-contrast（dark・narrow・desktop、既定の言語）
@@ -217,6 +219,7 @@ viewports:
 - `modals`：ルートを `path#actionName` と書くと（`--routes`・マニフェスト・`routes:` のどれでも）`path?<param>=actionName` を開き、`scope` が見えるまで待って、モーダルの中だけを、ダークとモーダル用の言語で検査します。鍵のページは `path#actionName` です。開かないモーダルは `modal action X did not open` で FAIL です。`discover` を指定すると、各ページで見つけたアクションも 2 回目のまとまりで開きます。
 - `spa`：最初のページで `detect` が真なら、1 つのタブで `navigate`（`{url}` は JS の文字列になります）を使って全ページを移り、最初のページへ戻ります。移るたびに、新しい JS エラーがないこと、スコープの要素と canvas が全読み込みより減っていないこと、id が重複していないことを確かめます。真でなければレポートに `spa skipped` と注記します。
 - `motion`（10ms まで・smooth スクロール・`element.animate()`）、`forced-focus`、`forced-selected` は、`media:` が `prefers-reduced-motion: reduce` または `forced-colors: active` のバリアントだけで流れます。動きを減らすバリアントには `finishMotion` を入れません。
+- `vendor_texts`（`{ロケール: [文字列]}`。マニフェストの一覧と結合）は、フレームワーク自身が訳した、アプリ側では直せない文を書きます。たとえば Filament の日本語の「Create :label」（`:label 作成`。画面では「会議室 作成」）です。`cjk-space` は、タグを除き空白を 1 つにまとめたブロックの文全体が、そのショットのロケールの文字列のどれかと一致するとき、そのブロックを見ません。`:name` の形のプレースホルダーは何にでも一致します。Filament アダプターは、入っている `vendor/filament/*/resources/lang/{ja,zh_CN,zh_TW}` と、`file-upload.js` にある FilePond のラベルから、CJK 文字が空白に接する文字列だけを選んで書きます。アダプターを使わないときは `php adapters/filament/bin/vendor-texts.php --vendor ./vendor --locales ja,zh_CN,zh_TW` で一覧を出し、`looks:` の下に貼ります。
 - 全体の `--timeout` に達すると、流せなかったショットは `SKIPPED` になり、レポートに `not run: --timeout N s reached` と出て、終了コードは 0 になりません。`--timeout` を指定しないときの既定は `ショット数 × 3 秒 ÷ 並列数`（最低 60 秒）まで伸び、値を表示します。検査は完全に読み込まれた http(s) の文書を待ち、準備できないときは looks の指摘ではなく `capture timing` の問題としてショットを FAIL にします。
 - `--looks` / `--looks=false` で検査をオン・オフします。マニフェストに `locales` があればロケールの一覧に使い、`rtl_supported` があれば、`--rtl=false` を渡さない限り RTL のショットも撮ります。
 

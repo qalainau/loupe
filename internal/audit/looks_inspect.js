@@ -205,6 +205,8 @@
   if (on('cjk-space') && ['ja', 'zh_CN', 'zh_TW'].includes(params.lang)) {
     const explanation = 'p, h1, h2, h3, h4, h5, h6, li, .prose';
     const skip = `${excluded}, script, style, noscript, pre, code`;
+    // Text of the framework's own translation (looks.vendor_texts): a block whose whole text has that shape is not the app's.
+    const vendor = (params.vendorTexts || []).map((source) => new RegExp(source, 'u'));
     const blocks = new Map();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -223,6 +225,7 @@
     }
     for (const parts of blocks.values()) {
       const text = parts.map((part) => part.text).join('');
+      if (vendor.some((pattern) => pattern.test(text.replace(/\s+/g, ' ').trim()))) continue;
       for (const match of cjkSpaces(text, params.lang)) {
         let offset = 0;
         const part = parts.find((part) => { offset += part.text.length; return offset > match.index; });

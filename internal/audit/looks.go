@@ -217,6 +217,7 @@ func (p *looksPlan) params(spec ShotSpec, darkClassMissing bool) map[string]any 
 		"checks":           p.checkList(),
 		"keyPatterns":      p.keyPatterns,
 		"allow":            p.allowFor(looksPageOf(spec)),
+		"vendorTexts":      p.vendorSources(p.langOf(spec)),
 	}
 }
 
