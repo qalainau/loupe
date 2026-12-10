@@ -120,6 +120,7 @@ type DOMAudit struct {
 	ScrollWidth        int      `json:"scroll_width"`
 	ClientWidth        int      `json:"client_width"`
 	HorizontalOverflow bool     `json:"horizontal_overflow"`
+	OverflowCulprits   []string `json:"overflow_culprits,omitempty"`
 	BrokenImages       int      `json:"broken_images"`
 	ClippedElements    int      `json:"clipped_elements"`
 	DarkWhiteLeaks     int      `json:"dark_white_leaks,omitempty"`
@@ -1075,6 +1076,7 @@ const auditJS = `(() => {
     scroll_width: document.documentElement.scrollWidth,
     client_width: document.documentElement.clientWidth,
     horizontal_overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+    overflow_culprits: ` + overflowCulpritsJS + `,
     broken_images: brokenImages,
     clipped_elements: clipped,
     dark_white_leaks: darkWhiteLeaks,
