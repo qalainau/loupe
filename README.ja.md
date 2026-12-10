@@ -202,9 +202,12 @@ looks:
     recolor: {name: amber, vars: {'--primary-600': '#d97706'}}   # desktop で 2 回目。記録は desktop-amber
   modals:                      # /orders#create というルートは /orders?action=create を開く
     param: action
+    table_param: tableAction   # 任意：/orders#table:export は /orders?tableAction=export を開く
     scope: '.app-modal'
     locales: [ja, de]          # ダークに加えて流す言語（既定は locales のうち ja・zh_CN・zh_TW・de）
-    discover: 'button[data-action]'   # 任意。この属性が示すアクションも開く（属性の既定は data-action）
+    discover: 'button[data-action]'   # 任意。この属性が示すアクションも開く（属性の既定は data-action）。`filament` は mountAction() のボタンを探す
+    none_state: 'window.appDismissed === true'   # 任意：モーダル無しでアプリがアクションを閉じたとき true になる JS 式（{kind} は "action" か "tableAction"）
+    skip: [{action: save, reason: "ジョブを走らせる"}]   # 開かない（書いたものも見つけたものも）。reason が無い項目は無視
   spa: {detect: 'typeof window.go === "function"', navigate: 'go({url})'}   # 1 つのタブで全ページを移る
 viewports:
   - {name: reduced-motion, width: 1366, height: 900, media: {prefers-reduced-motion: reduce}}   # motion を流す
@@ -217,6 +220,11 @@ viewports:
 - ビューポートには `media:` を書けます（例：`prefers-reduced-motion: reduce`）。ページを読み込む前にエミュレートします。
 - `contrast` は、スコープがページにあるときだけ組み込みの axe-core（MPL-2.0。`THIRD_PARTY_NOTICES.md` 参照）を差し込み、比が 0 より大きく `min` より小さい `color-contrast` のノードを数えます。ロケールのバリアントと `media:` のあるバリアントは測りません。`recolor` は `:root` の CSS カスタムプロパティを書き換え、transition の終わりを待って、`desktop` バリアントで 2 回目を流します。統一の baseline の代わりに、`contrast.axe_baseline` に `{"<variant> <page>": {"color-contrast": n}}` 形式のファイルを指定できます。その場合、contrast の鍵は幅の代わりにバリアント名（`dark`、`desktop-amber`）を持ち、`--update-looks-baseline` は統一の baseline ファイルへ書きます。
 - `modals`：ルートを `path#actionName` と書くと（`--routes`・マニフェスト・`routes:` のどれでも）`path?<param>=actionName` を開き、`scope` が見えるまで待って、モーダルの中だけを、ダークとモーダル用の言語で検査します。鍵のページは `path#actionName` です。開かないモーダルは `modal action X did not open` で FAIL です。`discover` を指定すると、各ページで見つけたアクションも 2 回目のまとまりで開きます。
+  - `table_param`：`path#table:name` というルートは `path?<table_param>=name` を開きます（Filament の表のアクション）。`table_param` が無いとこのルートは捨てて、実行の注記に書きます。
+  - `discover: filament` は予約された値で、セレクタではありません。`.fi-modal` の外にある `[wire:click]`・`[x-on:click]` の要素から、`mountAction('name')` の呼び出しがちょうど 1 つのものを探します。引数が無ければページのアクション（`?<param>=name`）、コンテキストが `{table: true}` だけなら表のアクション（`?<table_param>=name`）です。レコード・ほかの引数・一括のものと `viewCode` は飛ばします。同じアクションは、最初に見つけたページで 1 回だけ開きます。
+  - `none_state` はページの中で評価する JS 式です。Filament などは、URL から開いたアクションにモーダルが無い（書き出し・保存のボタンなど）と、アクションを閉じてしまいます。`none_state` があると、`scope` が見える（モーダルが開いた）、`none_state` が true（モーダル無し：PASS で、検査はしない）、5 秒経つ（これは今までどおり FAIL）のどれかまで待ちます。実行の注記に `modals: opened N (...), no modal M (...)` と出ます。`none_state` が無いときは今までどおり、開かないモーダルは FAIL です。
+  - `skip` は、書いたものも見つけたものも、開かないアクション（`name` か `table:name`）の一覧です。`reason` が無い項目は無視します。
+  - 安全：アプリが守っていないと、URL からアクションを開くとそのアクションが実行されます。そのため `discover: filament` は `none_state` が無いと何もせず（実行の注記に書きます）、読み取り専用の守り（`--read-only`）はモーダルの撮影でも書き込みリクエストを止め、Filament アダプターは、入れてある Filament に `mountedFromUrl` の守りがあるときだけ `modals` を出します。
 - `spa`：最初のページで `detect` が真なら、1 つのタブで `navigate`（`{url}` は JS の文字列になります）を使って全ページを移り、最初のページへ戻ります。移るたびに、新しい JS エラーがないこと、スコープの要素と canvas が全読み込みより減っていないこと、id が重複していないことを確かめます。真でなければレポートに `spa skipped` と注記します。
 - `motion`（10ms まで・smooth スクロール・`element.animate()`）、`forced-focus`、`forced-selected` は、`media:` が `prefers-reduced-motion: reduce` または `forced-colors: active` のバリアントだけで流れます。動きを減らすバリアントには `finishMotion` を入れません。
 - `vendor_texts`（`{ロケール: [文字列]}`。マニフェストの一覧と結合）は、フレームワーク自身が訳した、アプリ側では直せない文を書きます。たとえば Filament の日本語の「Create :label」（`:label 作成`。画面では「会議室 作成」）です。`cjk-space` は、タグを除き空白を 1 つにまとめたブロックの文全体が、そのショットのロケールの文字列のどれかと一致するとき、そのブロックを見ません。`:name` の形のプレースホルダーは何にでも一致します。Filament アダプターは、入っている `vendor/filament/*/resources/lang/{ja,zh_CN,zh_TW}` と、`file-upload.js` にある FilePond のラベルから、CJK 文字が空白に接する文字列だけを選んで書きます。アダプターを使わないときは `php adapters/filament/bin/vendor-texts.php --vendor ./vendor --locales ja,zh_CN,zh_TW` で一覧を出し、`looks:` の下に貼ります。

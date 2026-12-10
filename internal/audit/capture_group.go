@@ -474,7 +474,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": toggleJS})
 		endSwitch()
 		endPrep := stage("modal prepare")
-		modalIssue := opts.looks.prepare(ctx, cl, sp)
+		modalIssue, modalState := opts.looks.prepare(ctx, cl, sp)
 		endPrep()
 
 		endRaf := stage("raf+waitms")
@@ -559,9 +559,13 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 				img:            decoded,
 			},
 		}
+		out[i].res.modalOpened = modalState == "open"
+		out[i].res.modalNone = modalState == "none"
 		if modalIssue != "" {
 			out[i].res.Status = "FAIL"
 			out[i].res.Issues = append(out[i].res.Issues, modalIssue)
+		} else if modalState == "none" {
+			// The app dismissed the action without a modal: nothing to inspect.
 		} else if opts.looks != nil {
 			endLooks := stage("looks total")
 			opts.looks.runLooks(ctx, cl, sp, darkClassMissing, &out[i].res)

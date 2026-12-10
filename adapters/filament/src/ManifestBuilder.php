@@ -153,11 +153,17 @@ class ManifestBuilder
             'dark_class' => 'dark',
             // Filament's own muted placeholder text in empty table cells; a plugin cannot change its contrast.
             'contrast' => ['exclude' => ['.fi-ta-placeholder']],
-            // Actions mounted from the URL (?action=name) open in a `.fi-modal-window`.
-            'modals' => ['param' => 'action', 'scope' => '.fi-modal-window'],
             // Page and section descriptions are explanatory text the cjk-space check also reads.
             'text_selectors' => 'p, h1, h2, h3, h4, h5, h6, li, .prose, .fi-section-description, .fi-header-subheading',
         ];
+
+        // Actions mounted from the URL (?action=name, ?tableAction=name) open in a `.fi-modal-window`. Only emitted when
+        // this Filament has the `mountedFromUrl` guard: without it, opening ?action=save for an action that has no modal
+        // runs the action (data changes), so Loupe must not open actions from the URL at all.
+        $modals = UrlActions::modalsConfig();
+        if ($modals !== null) {
+            $looks['modals'] = $modals;
+        }
 
         // A language switch is the only reliable sign that ?lang= selects a locale.
         if ($this->panel->hasPlugin('language-switch')) {

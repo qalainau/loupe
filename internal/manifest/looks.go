@@ -43,13 +43,26 @@ type LooksRecolor struct {
 	Vars map[string]string `json:"vars" yaml:"vars"`
 }
 
-// LooksModals configures the `modals` check: routes written `path#actionName` open `path?<Param>=actionName`.
+// LooksModals configures the `modals` check: routes written `path#actionName` open `path?<Param>=actionName`, routes
+// written `path#table:actionName` open `path?<TableParam>=actionName`.
 type LooksModals struct {
 	Param             string   `json:"param,omitempty" yaml:"param,omitempty"`                           // URL query parameter that opens an action
+	TableParam        string   `json:"table_param,omitempty" yaml:"table_param,omitempty"`               // URL query parameter that opens a table action (routes path#table:name)
 	Scope             string   `json:"scope,omitempty" yaml:"scope,omitempty"`                           // selector of the open modal
 	Locales           []string `json:"locales,omitempty" yaml:"locales,omitempty"`                       // default: ja, zh_CN, zh_TW, de (those that are looks locales)
-	Discover          string   `json:"discover,omitempty" yaml:"discover,omitempty"`                     // selector of elements whose attribute names an action
+	Discover          string   `json:"discover,omitempty" yaml:"discover,omitempty"`                     // selector of elements whose attribute names an action, or the reserved value "filament"
 	DiscoverAttribute string   `json:"discover_attribute,omitempty" yaml:"discover_attribute,omitempty"` // default data-action
+	// NoneState is a JS expression evaluated in the page that is true when the app dismissed the opened action
+	// without showing a modal. `{kind}` is replaced by the JS string "action" or "tableAction".
+	NoneState string `json:"none_state,omitempty" yaml:"none_state,omitempty"`
+	// Skip lists actions that are never opened, discovered or listed. Entries without a reason are ignored.
+	Skip []LooksModalSkip `json:"skip,omitempty" yaml:"skip,omitempty"`
+}
+
+// LooksModalSkip is a reasoned exclusion of one modal action (the name, with or without the `table:` prefix).
+type LooksModalSkip struct {
+	Action string `json:"action" yaml:"action"`
+	Reason string `json:"reason" yaml:"reason"`
 }
 
 // LooksSPA configures the `spa` check: Detect is a JS expression that is truthy on an SPA-navigating app, Navigate a
@@ -145,6 +158,13 @@ func MergeLooks(defaults, override *Looks) *Looks {
 			if l.Modals.Param != "" {
 				m.Param = l.Modals.Param
 			}
+			if l.Modals.TableParam != "" {
+				m.TableParam = l.Modals.TableParam
+			}
+			if l.Modals.NoneState != "" {
+				m.NoneState = l.Modals.NoneState
+			}
+			m.Skip = append(append([]LooksModalSkip(nil), m.Skip...), l.Modals.Skip...)
 			if l.Modals.Scope != "" {
 				m.Scope = l.Modals.Scope
 			}

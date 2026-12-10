@@ -170,6 +170,8 @@ type ShotResult struct {
 	looksRan       bool
 	contrastRan    []string   // variant names that ran axe (for the baseline of variants that ran)
 	modalActions   []string   // actions found by looks.modals.discover
+	modalNone      bool       // the modal action was dismissed without a modal (looks.modals.none_state)
+	modalOpened    bool       // the modal action opened
 	spa            *spaCount  // counts of this full load for the spa check
 	img            image.Image    `json:"-"`
 }
@@ -639,7 +641,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		shots = append(shots, runBatch(specs)...)
 		endBatch()
 	}
-	if opts.looks.modalsReady() && opts.looks.cfg.Modals.Discover != "" && !timedOut.Load() {
+	if note := opts.looks.discoverRefusal(); note != "" {
+		looksNotes = appendUnique(looksNotes, note)
+	}
+	if opts.looks.discovering() && !timedOut.Load() {
 		// Modal actions found on the pages (modals.discover) are opened in a second batch.
 		bases := opts.looks.discoveredModalBases(shots, specs)
 		if len(bases) > 0 {
@@ -648,6 +653,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			shots = append(shots, runBatch(extra)...)
 		}
 	}
+	looksNotes = appendUnique(looksNotes, opts.looks.modalNotes(shots)...)
 	if opts.looks != nil && !timedOut.Load() {
 		spaShots, notes := opts.looks.runSPA(ctx, browser, opts, shots)
 		shots = append(shots, spaShots...)
