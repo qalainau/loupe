@@ -1445,18 +1445,18 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	mergedHeaders = prepareTabEmulation(ctx, cl, spec, mergedHeaders)
 	applyHeadersAndCookies(ctx, cl, spec.URL, mergedHeaders, mergedCookies)
 
-	if _, err := cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+	if _, err := callT(ctx, cl, "Emulation.setDeviceMetricsOverride", map[string]any{
 		"width":             spec.Width,
 		"height":            spec.Height,
 		"deviceScaleFactor": 1,
 		"mobile":            spec.Mobile,
-	}); err != nil {
+	}, callTimeout); err != nil {
 		return ShotResult{}, err
 	}
 
-	_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
+	_, _ = callT(ctx, cl, "Emulation.setEmulatedMedia", map[string]any{
 		"features": emulatedFeatures(spec.Dark, spec.Media),
-	})
+	}, callTimeout)
 
 	var (
 		replayResources = make(map[string]replayResource)
@@ -1662,18 +1662,18 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		darkClassMissing = probeDarkClass(ctx, cl, opts.looks.cfg.DarkClass)
 	}
 	if spec.Dark {
-		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
+		_, _ = callT(ctx, cl, "Runtime.evaluate", map[string]any{
 			"expression": `document.documentElement.classList.add('dark');`,
-		})
+		}, callTimeout)
 	} else {
-		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
+		_, _ = callT(ctx, cl, "Runtime.evaluate", map[string]any{
 			"expression": `document.documentElement.classList.remove('dark');`,
-		})
+		}, callTimeout)
 	}
 	if spec.RTL {
-		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
+		_, _ = callT(ctx, cl, "Runtime.evaluate", map[string]any{
 			"expression": `document.documentElement.setAttribute('dir', 'rtl');`,
-		})
+		}, callTimeout)
 	}
 
 	// Smart stability wait: network-idle (excluding SSE/WS) + DOM quiet + 2 rAF
@@ -1713,10 +1713,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		_ = netIntercept.clear(ctx, cl)
 	}
 
-	evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
+	evalRes, err := callT(ctx, cl, "Runtime.evaluate", map[string]any{
 		"expression":    auditExpression(opts),
 		"returnByValue": true,
-	})
+	}, callTimeout)
 	if err != nil {
 		return ShotResult{}, err
 	}

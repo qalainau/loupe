@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -121,6 +122,46 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		return []indexedResult{{idx: grp.items[0].idx, res: res}}
 	}
 
+	out, stall := captureGroupTry(ctx, browser, grp, opts, slot)
+	if stall == nil {
+		return out
+	}
+	// The tab did not answer. captureGroupTry closed it and left the slot empty, so the retry opens a fresh tab. Shots that
+	// were captured before the stall keep their results; only the rest is captured again.
+	var rest []indexedSpec
+	for i, it := range grp.items {
+		if out[i].res.Status == "" {
+			rest = append(rest, it)
+		}
+	}
+	retry := grp
+	retry.items = rest
+	var out2 []indexedResult
+	if ctx.Err() == nil {
+		out2, stall = captureGroupTry(ctx, browser, retry, opts, slot)
+	}
+	byIdx := map[int]ShotResult{}
+	for _, r := range out2 {
+		if r.res.Status != "" {
+			byIdx[r.idx] = r.res
+		}
+	}
+	for i, it := range grp.items {
+		if out[i].res.Status != "" {
+			continue
+		}
+		if r, ok := byIdx[it.idx]; ok {
+			out[i] = indexedResult{idx: it.idx, res: r}
+			continue
+		}
+		out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: it.spec, Status: "FAIL", Issues: []string{"capture error: " + stall.Error()}}}
+	}
+	return out
+}
+
+// captureGroupTry is one attempt at a group on one tab. A non-nil error means the tab stopped responding: the tab is closed,
+// the slot is empty, and the entries of out whose Status is empty were not captured.
+func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts Options, slot *pageSlot) ([]indexedResult, error) {
 	out := make([]indexedResult, len(grp.items))
 	failAll := func(err error) []indexedResult {
 		for i, it := range grp.items {
@@ -151,18 +192,45 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		tab, err := browser.NewTabInContext(grp.browserContextID)
 		if err != nil {
 			endTab()
-			return failAll(err)
+			return failAll(err), nil
 		}
 		cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 		if err != nil {
 			endTab()
 			browser.CloseTab(tab.ID)
-			return failAll(err)
+			return failAll(err), nil
 		}
 		page = &pooledPage{tab: tab, cl: cl, ctxID: grp.browserContextID}
 	}
 	endTab()
 	cl := page.cl
+	gd := groupTimeout(grp)
+	parent := ctx
+	ctx, cancelG := context.WithTimeout(parent, gd)
+	defer cancelG()
+	var stall error
+	// stalled reports why the tab is considered hung: one call did not answer in time, or the whole group ran past its deadline.
+	stalled := func() error {
+		if stall == nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			stall = &stallError{what: fmt.Sprintf("the group did not finish within %s", gd.Round(time.Millisecond))}
+		}
+		return stall
+	}
+	call := func(method string, params any) (json.RawMessage, error) {
+		r, err := callT(ctx, cl, method, params, callTimeout)
+		var se *stallError
+		if errors.As(err, &se) && stall == nil {
+			stall = err
+			cancelG()
+		}
+		return r, err
+	}
+	fail := func(err error) ([]indexedResult, error) {
+		if s := stalled(); s != nil {
+			return out, s
+		}
+		return failAll(err), nil
+	}
 	healthy := false
 	defer func() {
 		if healthy && slot != nil && slot.keep {
@@ -176,9 +244,9 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 	if reused {
 		resetPage(ctx, cl, page)
 	} else {
-		_, _ = cl.Call(ctx, "Page.enable", nil)
-		_, _ = cl.Call(ctx, "Runtime.enable", nil)
-		_, _ = cl.Call(ctx, "Network.enable", nil)
+		_, _ = call("Page.enable", nil)
+		_, _ = call("Runtime.enable", nil)
+		_, _ = call("Network.enable", nil)
 	}
 	page.scripts = installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media, grp.items[0].spec.Modal != "")
 
@@ -194,13 +262,13 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 	mergedHeaders = prepareTabEmulation(ctx, cl, first, mergedHeaders)
 	applyHeadersAndCookies(ctx, cl, grp.url, mergedHeaders, mergedCookies)
 
-	if _, err := cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+	if _, err := call("Emulation.setDeviceMetricsOverride", map[string]any{
 		"width":             first.Width,
 		"height":            first.Height,
 		"deviceScaleFactor": 1,
 		"mobile":            first.Mobile,
 	}); err != nil {
-		return failAll(err)
+		return fail(err)
 	}
 
 	var (
@@ -403,27 +471,27 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 
 	if opts.ReadOnly {
 		if err := netIntercept.enableReadOnly(ctx, cl); err != nil {
-			return failAll(err)
+			return fail(err)
 		}
 	}
 
 	if len(first.Media) > 0 {
 		// Apply the viewport's media features before the page loads, so the page starts in that state.
-		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
+		_, _ = call("Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
 	}
 	loadStarted := time.Now()
 	page.docURL = docKey(grp.url)
 	endNav := stage("navigate+load")
 	if err := navigate(ctx, cl, grp.url); err != nil {
 		endNav()
-		return failAll(err)
+		return fail(err)
 	}
 	select {
 	case <-loadFired:
 	case <-time.After(12 * time.Second):
 	case <-ctx.Done():
 		endNav()
-		return failAll(ctx.Err())
+		return fail(ctx.Err())
 	}
 	endNav()
 
@@ -441,6 +509,9 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 	}
 
 	for i, it := range grp.items {
+		if s := stalled(); s != nil {
+			return out, s
+		}
 		varStarted := time.Now()
 		if i == 0 {
 			varStarted = loadStarted
@@ -448,7 +519,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		sp := it.spec
 
 		if i > 0 {
-			_, _ = cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+			_, _ = call("Emulation.setDeviceMetricsOverride", map[string]any{
 				"width":             sp.Width,
 				"height":            sp.Height,
 				"deviceScaleFactor": 1,
@@ -457,7 +528,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		}
 
 		endSwitch := stage("variant switch")
-		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
+		_, _ = call("Emulation.setEmulatedMedia", map[string]any{
 			"features": emulatedFeatures(sp.Dark, sp.Media),
 		})
 		darkClassMissing := false
@@ -474,15 +545,18 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 			document.documentElement.setAttribute('dir', %q);
 			window.scrollTo(0, 0);
 		})()`, sp.Dark, dir)
-		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": toggleJS})
+		_, _ = call("Runtime.evaluate", map[string]any{"expression": toggleJS})
 		endSwitch()
+		if s := stalled(); s != nil {
+			return out, s
+		}
 		endPrep := stage("modal prepare")
 		modalIssue, modalState := opts.looks.prepare(ctx, cl, sp)
 		endPrep()
 
 		endRaf := stage("raf+waitms")
 		// Wait 2 animation frames for CSS theme/viewport repaint
-		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
+		_, _ = call("Runtime.evaluate", map[string]any{
 			"expression":   `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`,
 			"awaitPromise": true,
 		})
@@ -491,12 +565,18 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		}
 
 		endRaf()
+		if s := stalled(); s != nil {
+			return out, s
+		}
 		endAudit := stage("auditJS")
-		evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
+		evalRes, err := call("Runtime.evaluate", map[string]any{
 			"expression":    auditExpression(opts),
 			"returnByValue": true,
 		})
 		endAudit()
+		if s := stalled(); s != nil {
+			return out, s
+		}
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"audit error: " + err.Error()}}}
 			continue
@@ -514,6 +594,9 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		endShot := stage("screenshot")
 		decoded, err := writeScreenshot(ctx, browser, cl, imgPath, opts.IgnoreSelectors)
 		endShot()
+		if s := stalled(); s != nil {
+			return out, s
+		}
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"screenshot error: " + err.Error()}}}
 			continue
@@ -581,7 +664,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
 	}
 	healthy = true
-	return out
+	return out, nil
 }
 
 type indexedResult struct {
