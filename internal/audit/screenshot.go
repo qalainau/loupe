@@ -41,14 +41,11 @@ func writeScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, 
 }
 
 func captureScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, selectors []string) (json.RawMessage, []image.Rectangle, error) {
-	endWait := stage("capture lock wait")
-	unlock := browser.LockCapture()
-	endWait()
-	defer unlock()
-	defer stage("captureScreenshot (locked)")()
+	// Tabs capture in parallel: every page has focus emulation (cdp.DialPage), so it renders and captures without being
+	// the foreground tab, and parallel captures of different pages do not corrupt each other's pixels.
+	defer stage("captureScreenshot")()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	_, _ = cl.Call(ctx, "Page.bringToFront", nil)
 	var rects []image.Rectangle
 	if len(selectors) > 0 {
 		names, _ := json.Marshal(selectors)
@@ -84,7 +81,7 @@ func captureScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client
 		}
 		rects = response.Result.Value
 	}
-	raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
+	raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "optimizeForSpeed": true})
 	if err != nil {
 		return nil, nil, err
 	}

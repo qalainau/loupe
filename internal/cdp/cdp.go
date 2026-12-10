@@ -22,11 +22,10 @@ import (
 
 // Browser manages a headless Chrome/Chromium instance speaking CDP.
 type Browser struct {
-	cmd       *exec.Cmd
-	port      int
-	userDir   string
-	reused    bool
-	captureMu sync.Mutex
+	cmd     *exec.Cmd
+	port    int
+	userDir string
+	reused  bool
 }
 
 type daemonState struct {
@@ -194,13 +193,6 @@ func waitCDPReady(ctx context.Context, port int) error {
 		}
 	}
 	return errors.New("timed out waiting for Chrome DevTools Protocol")
-}
-
-// LockCapture serializes bringToFront + captureScreenshot across parallel tabs
-// to prevent Chromium compositor tiling artifacts in headless mode.
-func (b *Browser) LockCapture() func() {
-	b.captureMu.Lock()
-	return b.captureMu.Unlock
 }
 
 // Target represents a single browser tab exposed by CDP.

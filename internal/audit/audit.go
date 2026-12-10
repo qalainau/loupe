@@ -581,6 +581,16 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	runBatch := func(batch []ShotSpec) []ShotResult {
 		results := make([]ShotResult, len(batch))
 		groups := groupSpecs(batch)
+		if canReusePages(opts) {
+			runGroupsReusingPages(ctx, browser, groups, opts, opts.Concurrency,
+				func(r indexedResult) { results[r.idx] = r.res },
+				func(g shotGroup) {
+					for _, it := range g.items {
+						results[it.idx] = ShotResult{Spec: it.spec, Status: "SKIPPED"}
+					}
+				})
+			groups = nil
+		}
 		sem := make(chan struct{}, opts.Concurrency)
 		var wg sync.WaitGroup
 		for _, grp := range groups {
@@ -623,7 +633,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return results
 	}
 	if len(specs) > 0 {
+		endBatch := stage("batch wall time")
 		shots = append(shots, runBatch(specs)...)
+		endBatch()
 	}
 	if opts.looks.modalsReady() && opts.looks.cfg.Modals.Discover != "" && !timedOut.Load() {
 		// Modal actions found on the pages (modals.discover) are opened in a second batch.
@@ -654,7 +666,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		looksNotes = append(looksNotes, notes...)
 	}
 
-	printStageTimes()
 	tiles := make([]sheet.Tile, 0, len(shots))
 	var sum Summary
 	sum.Total = len(shots)
@@ -684,7 +695,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if len(tiles) == 0 {
 		sheetPath = ""
 	}
-	if err := sheet.WriteContactSheet(sheetPath, tiles); err != nil {
+	endSheet := stage("contact sheet (serial)")
+	err = sheet.WriteContactSheet(sheetPath, tiles)
+	endSheet()
+	if err != nil {
 		return nil, fmt.Errorf("contact sheet: %w", err)
 	}
 
@@ -733,8 +747,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		Shots:            shots,
 	}
 
+	endReport := stage("report.json (serial)")
 	raw, _ := json.MarshalIndent(rep, "", "  ")
-	if err := os.WriteFile(filepath.Join(opts.OutDir, "report.json"), raw, 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(opts.OutDir, "report.json"), raw, 0o644)
+	endReport()
+	if err != nil {
 		return nil, err
 	}
 	if saveHashes != nil {
@@ -745,6 +762,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if !opts.SkipIngest {
 		ingest.Send(rep, opts.ViewerURL)
 	}
+	printStageTimes()
 	return rep, nil
 }
 
@@ -1688,7 +1706,7 @@ func waitNetworkIdle(ctx context.Context, inflightCount func() int, quietMs, max
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(25 * time.Millisecond):
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
 }

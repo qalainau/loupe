@@ -532,3 +532,40 @@ func TestLocaleVariantsDoNotShareSession(t *testing.T) {
 		}
 	}
 }
+
+// One worker keeps its tab between groups: the next page must start like a new tab, without the last group's emulated media
+// or the last page's session storage.
+func TestReusedTabStartsClean(t *testing.T) {
+	chromeOrSkip(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/s1" && r.URL.Path != "/s2" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><script>
+document.title = (sessionStorage.getItem('seen') ? 'leaked' : 'fresh') + '-' + (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full');
+sessionStorage.setItem('seen', '1');
+</script></head><body><h1>Reused tab page with enough text</h1>
+<p>Filler paragraph so the document has enough visible text content.</p></body></html>`)
+	}))
+	defer srv.Close()
+	rep := runLooksPages(t, Options{
+		BaseURL: srv.URL, Concurrency: 1,
+		RouteSpecs: []manifest.Route{{Name: "s1", Path: "/s1"}, {Name: "s2", Path: "/s2"}},
+		Viewports: []Viewport{
+			{Name: "a11y", Width: 1366, Height: 900, Media: map[string]string{"prefers-reduced-motion": "reduce"}},
+			{Name: "plain", Width: 1280, Height: 800},
+		},
+	})
+	want := map[string]string{"s1-a11y": "fresh-reduced", "s1-plain": "fresh-full", "s2-a11y": "fresh-reduced", "s2-plain": "fresh-full"}
+	got := map[string]string{}
+	for _, s := range rep.Shots {
+		got[s.Spec.Name] = s.Audit.Title
+	}
+	for name, title := range want {
+		if got[name] != title {
+			t.Fatalf("a reused tab must start clean: want %v, got %v", want, got)
+		}
+	}
+}

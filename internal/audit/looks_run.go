@@ -14,9 +14,19 @@ import (
 // installInitScripts registers the scripts that must run before the page's own: the JS error watch (always), and for
 // looks the canvas text hook, the element.animate() recorder on reduced-motion variants (motion check) and, except on
 // reduced-motion variants (which measure the motion that is left), finishMotion.
-func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, media map[string]string) {
+func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, media map[string]string) []string {
+	var ids []string
 	add := func(source string) {
-		_, _ = cl.Call(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": source})
+		raw, err := cl.Call(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": source})
+		if err != nil {
+			return
+		}
+		var res struct {
+			Identifier string `json:"identifier"`
+		}
+		if json.Unmarshal(raw, &res) == nil && res.Identifier != "" {
+			ids = append(ids, res.Identifier)
+		}
 	}
 	_, _ = cl.Call(ctx, "Runtime.addBinding", map[string]any{"name": "__loupeReportError"})
 	add(watchErrorsJS)
@@ -30,6 +40,7 @@ func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, me
 			add(looksAnimateJS)
 		}
 	}
+	return ids
 }
 
 // windowErrorFromEvent turns a Runtime.bindingCalled event of the error watch into a report line ("" for other bindings).
