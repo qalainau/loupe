@@ -153,4 +153,7 @@ check(UrlActions::detect('LoupeNoSuchClass') === false, 'a missing class is not 
 check(UrlActions::modalsConfig() === null, 'without Filament installed no modals config is emitted');
 check(str_contains(UrlActions::noneState(), '{kind}') && str_contains(UrlActions::noneState(), 'hasDefaultTableActionMounted'), 'none_state has the kind placeholder and the table flag');
 
+check(str_contains(UrlActions::noneState(), '__loupeDismissed?.[{kind}]') && str_contains(UrlActions::noneState(), 'hasDefaultActionMounted'), 'none_state reads the watch flag and keeps the $wire check');
+check(str_contains(UrlActions::watch(), "livewire:init") && str_contains(UrlActions::watch(), "Livewire.hook('commit'") && str_contains(UrlActions::watch(), '__loupeDismissed'), 'watch records the dismissed state from the commit hook');
+
 echo "FILAMENT_ADAPTER_UNIT_OK\n";

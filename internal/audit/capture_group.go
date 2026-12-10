@@ -180,7 +180,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		_, _ = cl.Call(ctx, "Runtime.enable", nil)
 		_, _ = cl.Call(ctx, "Network.enable", nil)
 	}
-	page.scripts = installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media)
+	page.scripts = installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media, grp.items[0].spec.Modal != "")
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(grp.extraHeaders))
 	for k, v := range opts.Headers {

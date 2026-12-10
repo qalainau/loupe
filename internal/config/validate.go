@@ -104,6 +104,9 @@ func ValidateWithWarnings(explicit string) (string, []string, error) {
 			warnings = append(warnings, fmt.Sprintf("skip[%d] (%s) has no reason, so the entry is ignored", i, e.Page))
 		}
 	}
+	if cfg.Looks != nil && cfg.Looks.Modals != nil && cfg.Looks.Modals.Watch != "" && cfg.Looks.Modals.NoneState == "" {
+		warnings = append(warnings, "looks.modals.watch has no effect without looks.modals.none_state (nothing reads what it records)")
+	}
 	if err := audit.ValidateViewports(cfg.Viewports); err != nil {
 		issues = append(issues, err)
 	}

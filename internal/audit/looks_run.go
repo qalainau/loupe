@@ -14,7 +14,7 @@ import (
 // installInitScripts registers the scripts that must run before the page's own: the JS error watch (always), and for
 // looks the canvas text hook, the element.animate() recorder on reduced-motion variants (motion check) and, except on
 // reduced-motion variants (which measure the motion that is left), finishMotion.
-func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, media map[string]string) []string {
+func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, media map[string]string, modal bool) []string {
 	var ids []string
 	add := func(source string) {
 		raw, err := cl.Call(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": source})
@@ -33,6 +33,9 @@ func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, me
 	if plan != nil {
 		if plan.on("text-overlap") {
 			add(looksCanvasJS)
+		}
+		if modal && plan.cfg.Modals != nil && plan.cfg.Modals.Watch != "" {
+			add(plan.cfg.Modals.Watch)
 		}
 		if media["prefers-reduced-motion"] != "reduce" {
 			add(looksMotionJS)

@@ -35,3 +35,15 @@ func TestSkipValidationWarnsAndIgnoresEntriesWithoutReason(t *testing.T) {
 		t.Fatalf("only the complete entry is applied: %v", opts.Skip)
 	}
 }
+
+func TestModalsWatchWithoutNoneStateWarns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loupe.yaml")
+	raw := "url: http://localhost\nlooks:\n  modals:\n    param: action\n    scope: .m\n    watch: 'window.x = 1'\n"
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, warnings, err := ValidateWithWarnings(path)
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "looks.modals.watch") {
+		t.Fatalf("%v %v", warnings, err)
+	}
+}
