@@ -12,8 +12,9 @@ import (
 )
 
 // installInitScripts registers the scripts that must run before the page's own: the JS error watch (always), and for
-// looks the canvas text hook and, for variants that do not emulate media features, finishMotion.
-func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, hasMedia bool) {
+// looks the canvas text hook, the element.animate() recorder on reduced-motion variants (motion check) and, except on
+// reduced-motion variants (which measure the motion that is left), finishMotion.
+func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, media map[string]string) {
 	add := func(source string) {
 		_, _ = cl.Call(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": source})
 	}
@@ -23,8 +24,10 @@ func installInitScripts(ctx context.Context, cl *cdp.Client, plan *looksPlan, ha
 		if plan.on("text-overlap") {
 			add(looksCanvasJS)
 		}
-		if !hasMedia {
+		if media["prefers-reduced-motion"] != "reduce" {
 			add(looksMotionJS)
+		} else if plan.on("motion") {
+			add(looksAnimateJS)
 		}
 	}
 }
@@ -181,6 +184,12 @@ func (p *looksPlan) inspect(ctx context.Context, cl *cdp.Client, spec ShotSpec, 
 
 // runLooks inspects one settled variant and stores the findings on the result.
 func (p *looksPlan) runLooks(ctx context.Context, cl *cdp.Client, spec ShotSpec, darkClassMissing bool, res *ShotResult) {
+	// The document must be the navigated one and complete; otherwise this is a timing problem, not a looks finding.
+	if why := waitReady(ctx, cl, spec); why != "" {
+		res.Issues = append(res.Issues, "capture timing: the page was not ready for the looks inspection ("+why+"); looks checks were not run")
+		res.Status = "FAIL"
+		return
+	}
 	found, err := p.inspect(ctx, cl, spec, darkClassMissing)
 	if err != nil {
 		res.Issues = append(res.Issues, "looks inspection failed: "+err.Error())
@@ -191,4 +200,23 @@ func (p *looksPlan) runLooks(ctx context.Context, cl *cdp.Client, spec ShotSpec,
 	}
 	res.Looks = found
 	res.looksRan = true
+	if checks := p.mediaChecks(spec); len(checks) > 0 {
+		media, err := p.runA11y(ctx, cl, spec, checks)
+		if err != nil {
+			res.Issues = append(res.Issues, "looks media-feature inspection failed: "+err.Error())
+			if res.Status == "PASS" {
+				res.Status = "WARN"
+			}
+		}
+		res.Looks = append(res.Looks, media...)
+	}
+	if p.on("spa") && spec.Modal == "" && spec.Lang == "" {
+		res.spa = p.spaCounts(ctx, cl, spec)
+	}
+	if spec.Modal == "" && spec.Lang == "" && p.cfg.Modals != nil && p.cfg.Modals.Discover != "" {
+		res.modalActions = p.discoverActions(ctx, cl)
+	}
+	if p.contrastApplies(spec) {
+		p.runContrast(ctx, cl, spec, res)
+	}
 }

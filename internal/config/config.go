@@ -252,6 +252,7 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	}
 	if !setFlags["timeout"] && f.TimeoutSec > 0 {
 		opts.TimeoutSec = f.TimeoutSec
+		opts.TimeoutExplicit = true
 	}
 	if !setFlags["login-url"] && f.LoginURL != "" {
 		opts.LoginURL = f.LoginURL
@@ -378,6 +379,7 @@ func (f *File) BuildTargets(base audit.Options, setFlags map[string]bool) []Reso
 		}
 		if te.TimeoutSec > 0 {
 			o.TimeoutSec = te.TimeoutSec
+			o.TimeoutExplicit = true
 		}
 		if te.LoginURL != "" {
 			o.LoginURL = te.LoginURL

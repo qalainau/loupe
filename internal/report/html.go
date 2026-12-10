@@ -238,6 +238,7 @@ const reportHTMLTemplate = `<!doctype html>
   .b-PASS { background: #d1fae5; color: #065f46; }
   .b-WARN { background: #fef3c7; color: #92400e; }
   .b-FAIL { background: #fee2e2; color: #991b1b; }
+.b-SKIPPED { background: #e5e7eb; color: #374151; }
   .imgs { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
   .imgs.two { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
   .img-box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #0f172a; }

@@ -1,5 +1,5 @@
 // In-page inspection for the looks checks. Evaluated as `(<this function>)(params)` after the page has settled.
-// params: { lang, locale, width, narrow, coverage, dark, darkClassMissing, scope, checks, keyPatterns, allow }
+// params: { lang, locale, width, narrow, coverage, dark, darkClassMissing, scope, modal, checks, keyPatterns, allow }
 // Returns [{ check, kind, sample, detail }]. `kind` is `tag.class1.class2` (the baseline key part).
 (params) => {
   // ---- pure decisions (no DOM) ------------------------------------------------------------------------------------
@@ -179,6 +179,8 @@
   if (on('transparent')) {
     const floating = new Set(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [popover]:popover-open'));
     for (const element of scoped) if (getComputedStyle(element).position === 'fixed') floating.add(element);
+    // A modal shot judges the modal window itself too (it is the scope, and its backdrop may be a separate element).
+    if (params.modal) { try { for (const element of document.querySelectorAll(scope)) floating.add(element); } catch {} }
     for (const box of floating) {
       if (box.closest(excluded) || !visible(box)) continue;
       const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);

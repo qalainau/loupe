@@ -25,8 +25,9 @@ var looksMotionJS string
 //go:embed watch_errors.js
 var watchErrorsJS string
 
-// looksAllChecks lists every check name accepted in looks.checks. The in-page ones are run by looks_inspect.js; the rest
-// (contrast, spa, modals, motion, forced-focus, forced-selected) are accepted but not run yet.
+// looksAllChecks lists every check name accepted in looks.checks. looks_inspect.js runs most of them in the page;
+// contrast (axe-core), spa, modals (routes written path#action) and the media-feature checks motion, forced-focus and
+// forced-selected (looks_a11y.js, only on variants that emulate the feature) have their own runners.
 var looksAllChecks = []string{"errors", "lang", "keys", "clipped", "offscreen", "transparent", "covered", "cjk-space", "text-overlap", "light-box", "contrast", "spa", "modals", "motion", "forced-focus", "forced-selected"}
 
 var looksDefaultKeyPatterns = []string{`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$`, `[a-z0-9-]+::`}
@@ -43,7 +44,9 @@ type LooksFinding struct {
 	Sample string `json:"sample,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Key    string `json:"key,omitempty"`
-	Known  bool   `json:"known"`
+	// Variant is the variant name a contrast finding belongs to (`dark`, `narrow`, `desktop`, `desktop-<recolor name>`).
+	Variant string `json:"variant,omitempty"`
+	Known   bool   `json:"known"`
 }
 
 // LooksTotal is the per-check count in the run summary.
@@ -63,6 +66,7 @@ type looksPlan struct {
 	locales      []string
 	baselinePath string
 	update       bool
+	axe          map[string]map[string]int // optional contrast.axe_baseline file: "<variant> <page>" -> check id -> count
 }
 
 func (p *looksPlan) on(check string) bool { return p != nil && p.checks[check] }
@@ -148,6 +152,15 @@ func looksPage(rawURL string) string {
 	return u.Path
 }
 
+// looksPageOf is the page part of a finding key of a shot: the route path, or `path#actionName` for a modal.
+func looksPageOf(spec ShotSpec) string {
+	page := looksPage(spec.URL)
+	if spec.Modal != "" {
+		return page + "#" + spec.Modal
+	}
+	return page
+}
+
 // looksKey builds `check|page|lang|width|kind`, the shape used by looks-known.json.
 func looksKey(check, page, lang string, width int, kind string) string {
 	return fmt.Sprintf("%s|%s|%s|%d|%s", check, page, lang, width, kind)
@@ -166,11 +179,13 @@ type looksAllowJS struct {
 	Text     string `json:"text,omitempty"`
 }
 
-// allowFor returns the allow entries of one page that carry a reason.
+// allowFor returns the allow entries that carry a reason and apply to a page key (`/path` or `/path#action`). An entry
+// for `/path` also covers the modals of that page.
 func (p *looksPlan) allowFor(page string) []looksAllowJS {
 	var out []looksAllowJS
+	path, _, _ := strings.Cut(page, "#")
 	for _, a := range p.cfg.Allow {
-		if strings.TrimSpace(a.Reason) == "" || (a.Page != "" && a.Page != page && !strings.HasPrefix(a.Page, page+"#")) {
+		if strings.TrimSpace(a.Reason) == "" || (a.Page != "" && a.Page != page && a.Page != path) {
 			continue
 		}
 		out = append(out, looksAllowJS{Check: looksCheckName(a.Check), Selector: a.Selector, Text: a.Text})
@@ -178,9 +193,18 @@ func (p *looksPlan) allowFor(page string) []looksAllowJS {
 	return out
 }
 
+// scopeFor is the selector whose elements count on a shot: the page scope, or the open modal for a modal shot.
+func (p *looksPlan) scopeFor(spec ShotSpec) string {
+	if spec.Modal != "" && p.modalScope() != "" {
+		return p.modalScope()
+	}
+	return p.scope
+}
+
 // params is what looks_inspect.js receives.
 func (p *looksPlan) params(spec ShotSpec, darkClassMissing bool) map[string]any {
 	return map[string]any{
+		"modal":            spec.Modal != "",
 		"lang":             p.langOf(spec),
 		"locale":           spec.Lang != "",
 		"width":            spec.Width,
@@ -189,10 +213,10 @@ func (p *looksPlan) params(spec ShotSpec, darkClassMissing bool) map[string]any 
 		"dark":             spec.Dark,
 		"darkClass":        p.cfg.DarkClass,
 		"darkClassMissing": darkClassMissing,
-		"scope":            p.scope,
+		"scope":            p.scopeFor(spec),
 		"checks":           p.checkList(),
 		"keyPatterns":      p.keyPatterns,
-		"allow":            p.allowFor(looksPage(spec.URL)),
+		"allow":            p.allowFor(looksPageOf(spec)),
 	}
 }
 
@@ -253,8 +277,16 @@ func (p *looksPlan) localeViewport(views []Viewport) (Viewport, string) {
 // localeSpecs makes one spec per page and configured locale (at the locale viewport), plus desktop_locales at the
 // viewport named `desktop`. base are the plain page specs; steps and expectations are not carried over.
 func (p *looksPlan) localeSpecs(base []ShotSpec, views []Viewport) ([]ShotSpec, []string) {
+	if p == nil {
+		return nil, nil
+	}
+	return p.localeSpecsFor(base, views, p.locales, p.cfg.DesktopLocales)
+}
+
+// localeSpecsFor is localeSpecs for an explicit locale list (the modal variants use their own).
+func (p *looksPlan) localeSpecsFor(base []ShotSpec, views []Viewport, locales, desktopLocales []string) ([]ShotSpec, []string) {
 	var notes []string
-	if p == nil || (len(p.locales) == 0 && len(p.cfg.DesktopLocales) == 0) {
+	if p == nil || (len(locales) == 0 && len(desktopLocales) == 0) {
 		return nil, nil
 	}
 	if p.cfg.LocaleURL == "" && p.cfg.LocaleParam == "" {
@@ -294,17 +326,17 @@ func (p *looksPlan) localeSpecs(base []ShotSpec, views []Viewport) ([]ShotSpec, 
 			RouteName: page.RouteName, ExpectStatus: page.ExpectStatus, Name: page.Name + "-" + locale + suffix, URL: target,
 			Width: v.Width, Height: v.Height, Dark: v.Dark, RTL: v.RTL, Mobile: v.Mobile, Media: v.Media, WaitMs: page.WaitMs,
 			Persona: page.Persona, BrowserContextID: page.BrowserContextID, ExtraHeaders: page.ExtraHeaders, ExtraCookies: page.ExtraCookies,
-			Lang: locale, Variant: v.Name, skipViewports: true,
+			Lang: locale, Variant: v.Name, Modal: page.Modal, skipViewports: true,
 		})
 	}
 	for _, page := range pages {
-		for _, loc := range p.locales {
+		for _, loc := range locales {
 			if loc != p.defaultLang {
 				add(page, loc, vp, "")
 			}
 		}
 		if desktop != nil {
-			for _, loc := range p.cfg.DesktopLocales {
+			for _, loc := range desktopLocales {
 				if loc != p.defaultLang {
 					add(page, loc, *desktop, "-desktop")
 				}
@@ -331,6 +363,22 @@ func loadLooksBaseline(path string) (map[string]int, error) {
 	return out, nil
 }
 
+// loadAxeBaseline reads a counts file in the shape {"<variant> <page>": {"color-contrast": n}}. A missing file is empty.
+func loadAxeBaseline(path string) (map[string]map[string]int, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return map[string]map[string]int{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]int{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("read contrast axe_baseline %s: %w", path, err)
+	}
+	return out, nil
+}
+
 func writeLooksBaseline(path string, counts map[string]int) error {
 	if len(counts) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -346,6 +394,31 @@ func writeLooksBaseline(path string, counts map[string]int) error {
 		return err
 	}
 	return os.WriteFile(path, buf.Bytes(), 0o644)
+}
+
+// keyOf builds the finding key. With a contrast.axe_baseline file, contrast findings carry the variant name where the
+// width would be (that file has no widths), and a recolor pass counts under its own variant name.
+func (p *looksPlan) keyOf(f *LooksFinding, spec ShotSpec, page, lang string) string {
+	if p.axe != nil && f.Check == "contrast" {
+		kind, _, _ := strings.Cut(f.Kind, "@")
+		return fmt.Sprintf("%s|%s|%s|%s|%s", f.Check, page, lang, f.Variant, kind)
+	}
+	return looksKey(f.Check, page, lang, spec.Width, f.Kind)
+}
+
+// axeCounts turns the axe_baseline file ("<variant> <page>": {"color-contrast": n}) into finding keys.
+func (p *looksPlan) axeCounts() map[string]int {
+	out := map[string]int{}
+	for entry, ids := range p.axe {
+		variant, page, ok := strings.Cut(entry, " ")
+		if !ok {
+			continue
+		}
+		for id, n := range ids {
+			out[fmt.Sprintf("contrast|%s|%s|%s|%s", page, p.defaultLang, variant, id)] = n
+		}
+	}
+	return out
 }
 
 // keyVariant is the (page, lang, width) part of a key: the unit "which variants ran".
@@ -393,6 +466,13 @@ const looksMaxIssuesPerShot = 20
 // finalizeLooks counts findings per key across the run, applies the baseline (or rewrites it) and turns findings above
 // the baseline into FAIL issues. It returns the per-check totals and run-level notes.
 func finalizeLooks(p *looksPlan, shots []ShotResult) (map[string]LooksTotal, []string, error) {
+	if c := p.cfg.Contrast; c != nil && c.AxeBaseline != "" && p.axe == nil {
+		axe, err := loadAxeBaseline(c.AxeBaseline)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.axe = axe
+	}
 	counts := map[string]int{}
 	ran := map[string]bool{}
 	for i := range shots {
@@ -400,11 +480,16 @@ func finalizeLooks(p *looksPlan, shots []ShotResult) (map[string]LooksTotal, []s
 		if !s.looksRan {
 			continue
 		}
-		page, lang := looksPage(s.Spec.URL), p.langOf(s.Spec)
+		page, lang := looksPageOf(s.Spec), p.langOf(s.Spec)
 		ran[strings.Join([]string{page, lang, fmt.Sprint(s.Spec.Width)}, "|")] = true
+		for _, v := range s.contrastRan {
+			if p.axe != nil {
+				ran[strings.Join([]string{page, lang, v}, "|")] = true
+			}
+		}
 		for j := range s.Looks {
 			f := &s.Looks[j]
-			f.Key = looksKey(f.Check, page, lang, s.Spec.Width, f.Kind)
+			f.Key = p.keyOf(f, s.Spec, page, lang)
 			counts[f.Key]++
 		}
 	}
@@ -412,10 +497,18 @@ func finalizeLooks(p *looksPlan, shots []ShotResult) (map[string]LooksTotal, []s
 	if err != nil {
 		return nil, nil, err
 	}
+	unified := baseline
+	baseline = map[string]int{}
+	for key, n := range p.axeCounts() {
+		baseline[key] = n
+	}
+	for key, n := range unified { // the unified file wins over the axe file
+		baseline[key] = n
+	}
 	var notes []string
 	over := map[string]bool{}
 	if p.update {
-		if err := writeLooksBaseline(p.baselinePath, looksMergeBaseline(baseline, counts, ran)); err != nil {
+		if err := writeLooksBaseline(p.baselinePath, looksMergeBaseline(unified, counts, ran)); err != nil {
 			return nil, nil, err
 		}
 		notes = append(notes, fmt.Sprintf("looks: baseline written to %s (%d keys from this run)", p.baselinePath, len(counts)))
@@ -482,6 +575,20 @@ func ValidateLooks(l *manifest.Looks, views []Viewport) error {
 		if !known[looksCheckName(a.Check)] {
 			problems = append(problems, fmt.Errorf("looks.allow[%d].check: unknown check %q", i, a.Check))
 		}
+	}
+	if c := l.Contrast; c != nil {
+		if c.Min < 0 {
+			problems = append(problems, errors.New("looks.contrast.min must not be negative"))
+		}
+		if r := c.Recolor; r != nil && (strings.TrimSpace(r.Name) == "" || len(r.Vars) == 0) {
+			problems = append(problems, errors.New("looks.contrast.recolor needs a name and vars"))
+		}
+	}
+	if s := l.SPA; s != nil && (s.Detect != "") != (s.Navigate != "") {
+		problems = append(problems, errors.New("looks.spa needs both detect and navigate"))
+	}
+	if s := l.SPA; s != nil && s.Navigate != "" && !strings.Contains(s.Navigate, "{url}") {
+		problems = append(problems, errors.New("looks.spa.navigate must contain {url}"))
 	}
 	if l.LocaleViewport != "" && len(views) > 0 {
 		found := false

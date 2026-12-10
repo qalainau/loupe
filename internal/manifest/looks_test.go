@@ -23,3 +23,11 @@ func TestManifestLooksDefaultsDecodeAndMerge(t *testing.T) {
 		t.Fatal("no looks anywhere stays nil")
 	}
 }
+
+func TestMergeLooksMergesSectionsFieldByField(t *testing.T) {
+	defaults := &Looks{Contrast: &LooksContrast{Exclude: []string{".x"}, Min: 2.5}, Modals: &LooksModals{Param: "action"}, SPA: &LooksSPA{Detect: "a", Navigate: "b({url})"}}
+	got := MergeLooks(defaults, &Looks{Contrast: &LooksContrast{Min: 4}, Modals: &LooksModals{Scope: ".m"}})
+	if got.Contrast.Min != 4 || len(got.Contrast.Exclude) != 1 || got.Modals.Scope != ".m" || got.Modals.Param != "action" || got.SPA.Detect != "a" {
+		t.Fatalf("%+v %+v %+v", got.Contrast, got.Modals, got.SPA)
+	}
+}

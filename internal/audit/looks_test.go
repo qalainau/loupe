@@ -295,7 +295,9 @@ func runLooksPages(t *testing.T, opts Options) *Report {
 	defer cancel()
 	opts.OutDir = t.TempDir()
 	opts.SkipIngest = true
-	opts.TimeoutSec = 80
+	if opts.TimeoutSec == 0 {
+		opts.TimeoutSec = 80
+	}
 	rep, err := Run(ctx, opts)
 	if err != nil {
 		t.Fatal(err)

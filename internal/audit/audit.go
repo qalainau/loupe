@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
@@ -46,6 +47,7 @@ type Options struct {
 	RTL              bool                              `json:"rtl"`
 	WaitMs           int                               `json:"wait_ms,omitempty"`
 	TimeoutSec       int                               `json:"timeout_sec,omitempty"`
+	TimeoutExplicit  bool                              `json:"-"` // --timeout or timeout_sec was given; otherwise the default grows with the planned work
 	LoginURL         string                            `json:"login_url,omitempty"`
 	Email            string                            `json:"email,omitempty"`
 	Password         string                            `json:"password,omitempty"`
@@ -115,6 +117,7 @@ type ShotSpec struct {
 	Media            map[string]string          `json:"media,omitempty"`   // emulated media features (viewport media:)
 	Lang             string                     `json:"lang,omitempty"`    // locale of a looks locale variant
 	Variant          string                     `json:"variant,omitempty"` // viewport name this shot belongs to
+	Modal            string                     `json:"modal,omitempty"`   // action name of a looks modal shot (URL opens it through looks.modals.param)
 	skipViewports    bool
 }
 
@@ -149,7 +152,7 @@ type DOMAudit struct {
 type ShotResult struct {
 	Inputs         *InputCoverage `json:"inputs,omitempty"`
 	Spec           ShotSpec       `json:"spec"`
-	Status         string         `json:"status"` // PASS, WARN, FAIL
+	Status         string         `json:"status"` // PASS, WARN, FAIL, SKIPPED (not run: the overall timeout was reached)
 	Issues         []string       `json:"issues,omitempty"`
 	ConsoleErrors  []string       `json:"console_errors,omitempty"`
 	PageExceptions []string       `json:"page_exceptions,omitempty"`
@@ -164,6 +167,9 @@ type ShotResult struct {
 	CookiesPath    string         `json:"cookies_path,omitempty"`
 	Looks          []LooksFinding `json:"looks,omitempty"`
 	looksRan       bool
+	contrastRan    []string   // variant names that ran axe (for the baseline of variants that ran)
+	modalActions   []string   // actions found by looks.modals.discover
+	spa            *spaCount  // counts of this full load for the spa check
 	img            image.Image    `json:"-"`
 }
 
@@ -173,6 +179,8 @@ type Summary struct {
 	Pass  int `json:"pass"`
 	Warn  int `json:"warn"`
 	Fail  int `json:"fail"`
+	// Skipped counts shots that were not run because the overall timeout was reached.
+	Skipped int `json:"skipped,omitempty"`
 	// Looks counts looks findings per check (total, covered by the baseline, new).
 	Looks map[string]LooksTotal `json:"looks,omitempty"`
 }
@@ -195,6 +203,9 @@ type Report struct {
 	ContactSheet     string                            `json:"contact_sheet"`
 	Summary          Summary                           `json:"summary"`
 	LooksNotes       []string                          `json:"looks_notes,omitempty"`
+	// Incomplete says why the run did not cover everything it planned (the overall timeout was reached); it makes the run exit non-zero.
+	Incomplete string `json:"incomplete,omitempty"`
+	TimeoutSec int    `json:"timeout_sec,omitempty"`
 	TLS              *TLSInfo                          `json:"tls,omitempty"`
 	VisualDiff       *DiffReport                       `json:"visual_diff,omitempty"`
 	Shots            []ShotResult                      `json:"shots"`
@@ -241,8 +252,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(opts.TimeoutSec)*time.Second)
+	// The overall timeout is a timer that cancels the run (not a context deadline) so it can be extended once the amount of
+	// planned work is known, and so the run can tell its own timeout from other cancellations.
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var timedOut atomic.Bool
+	deadline := time.AfterFunc(time.Duration(opts.TimeoutSec)*time.Second, func() { timedOut.Store(true); cancel() })
+	defer deadline.Stop()
 
 	proc, err := runner.Start(ctx, opts.Cmd, opts.BaseURL, 25*time.Second)
 	if err != nil {
@@ -464,9 +480,17 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 
 	var looksNotes []string
 	if opts.looks != nil {
+		// Routes written path#action are modal shots: the dark variant and the modal locales only.
+		var modalBase []ShotSpec
+		var notes []string
+		specs, modalBase, notes = opts.looks.splitModalRoutes(specs)
+		looksNotes = append(looksNotes, notes...)
 		localeSpecs, notes := opts.looks.localeSpecs(specs, opts.Viewports)
 		specs = append(specs, localeSpecs...)
-		looksNotes = append(looksNotes, notes...)
+		looksNotes = appendUnique(looksNotes, notes...)
+		modalSpecs, notes := opts.looks.modalVariants(modalBase, opts.Viewports)
+		specs = append(specs, modalSpecs...)
+		looksNotes = appendUnique(looksNotes, notes...)
 	}
 	if len(opts.Viewports) > 0 {
 		expanded := discoveryVariants
@@ -513,24 +537,85 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		specs[i].BrowserContextID = id
 	}
 
-	if len(specs) > 0 {
-		results := make([]ShotResult, len(specs))
-		groups := groupSpecs(specs)
+	// Without an explicit timeout the default grows with the planned work: shots x 3 s / concurrency, at least the default.
+	if !opts.TimeoutExplicit {
+		scaled := scaledTimeout(len(specs), opts.Concurrency)
+		if scaled > opts.TimeoutSec {
+			opts.TimeoutSec = scaled
+			if remaining := time.Duration(scaled)*time.Second - time.Since(started); remaining > 0 && !timedOut.Load() {
+				deadline.Reset(remaining)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "loupe: timeout %d s (%d shots, concurrency %d; --timeout sets it)\n", opts.TimeoutSec, len(specs), opts.Concurrency)
+	}
+
+	// runBatch captures specs in parallel groups. Shots that were not reached before the overall timeout come back as
+	// SKIPPED (not as hundreds of capture errors from a closed browser).
+	notRun := 0
+	runBatch := func(batch []ShotSpec) []ShotResult {
+		results := make([]ShotResult, len(batch))
+		groups := groupSpecs(batch)
 		sem := make(chan struct{}, opts.Concurrency)
 		var wg sync.WaitGroup
 		for _, grp := range groups {
 			wg.Add(1)
 			go func(g shotGroup) {
 				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				acquired := false
+				select {
+				case sem <- struct{}{}:
+					acquired = true
+				case <-ctx.Done():
+				}
+				if acquired {
+					defer func() { <-sem }()
+				}
+				if ctx.Err() != nil {
+					for _, it := range g.items {
+						results[it.idx] = ShotResult{Spec: it.spec, Status: "SKIPPED"}
+					}
+					return
+				}
 				for _, r := range captureGroup(ctx, browser, g, opts) {
 					results[r.idx] = r.res
 				}
 			}(grp)
 		}
 		wg.Wait()
-		shots = append(shots, results...)
+		if timedOut.Load() {
+			for i := range results {
+				if results[i].Status != "SKIPPED" && (onlyCaptureErrors(results[i].Issues) || mentionsCancel(results[i].Issues)) {
+					results[i] = ShotResult{Spec: results[i].Spec, Status: "SKIPPED"}
+				}
+			}
+		}
+		for _, r := range results {
+			if r.Status == "SKIPPED" {
+				notRun++
+			}
+		}
+		return results
+	}
+	if len(specs) > 0 {
+		shots = append(shots, runBatch(specs)...)
+	}
+	if opts.looks.modalsReady() && opts.looks.cfg.Modals.Discover != "" && !timedOut.Load() {
+		// Modal actions found on the pages (modals.discover) are opened in a second batch.
+		bases := opts.looks.discoveredModalBases(shots, specs)
+		if len(bases) > 0 {
+			extra, notes := opts.looks.modalVariants(bases, opts.Viewports)
+			looksNotes = appendUnique(looksNotes, notes...)
+			shots = append(shots, runBatch(extra)...)
+		}
+	}
+	if opts.looks != nil && !timedOut.Load() {
+		spaShots, notes := opts.looks.runSPA(ctx, browser, opts, shots)
+		shots = append(shots, spaShots...)
+		looksNotes = appendUnique(looksNotes, notes...)
+	}
+	incomplete := ""
+	if timedOut.Load() {
+		incomplete = fmt.Sprintf("not run: --timeout %d s reached (%d shot(s) not run)", opts.TimeoutSec, notRun)
 	}
 
 	var looksTotals map[string]LooksTotal
@@ -555,6 +640,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			sum.Pass++
 		case "WARN":
 			sum.Warn++
+		case "SKIPPED":
+			sum.Skipped++
 		default:
 			sum.Fail++
 		}
@@ -613,6 +700,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		ContactSheet:     sheetPath,
 		Summary:          sum,
 		LooksNotes:       looksNotes,
+		Incomplete:       incomplete,
+		TimeoutSec:       opts.TimeoutSec,
 		TLS:              tlsInfo,
 		Shots:            shots,
 	}
@@ -630,6 +719,51 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		ingest.Send(rep, opts.ViewerURL)
 	}
 	return rep, nil
+}
+
+// scaledTimeout is the overall timeout, in seconds, that planned work needs: 3 s per shot spread over the concurrency.
+func scaledTimeout(shots, concurrency int) int {
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	return (shots*3 + concurrency - 1) / concurrency
+}
+
+// appendUnique appends the notes that are not in the list yet.
+func appendUnique(list []string, add ...string) []string {
+	for _, n := range add {
+		found := false
+		for _, have := range list {
+			found = found || have == n
+		}
+		if !found {
+			list = append(list, n)
+		}
+	}
+	return list
+}
+
+// onlyCaptureErrors says whether a shot's issues are all capture failures (nothing was measured on the page).
+func onlyCaptureErrors(issues []string) bool {
+	if len(issues) == 0 {
+		return false
+	}
+	for _, issue := range issues {
+		if !strings.HasPrefix(issue, "capture error:") && !strings.HasPrefix(issue, "audit error:") && !strings.HasPrefix(issue, "screenshot error:") && !strings.HasPrefix(issue, "capture timing:") {
+			return false
+		}
+	}
+	return true
+}
+
+// mentionsCancel says whether an issue is a failure caused by the run being cancelled (the overall timeout).
+func mentionsCancel(issues []string) bool {
+	for _, issue := range issues {
+		if strings.Contains(issue, "context canceled") || strings.Contains(issue, "context deadline exceeded") {
+			return true
+		}
+	}
+	return false
 }
 
 func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) []ShotSpec {
@@ -1153,7 +1287,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
-	installInitScripts(ctx, cl, opts.looks, len(spec.Media) > 0)
+	installInitScripts(ctx, cl, opts.looks, spec.Media)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(spec.ExtraHeaders))
 	for k, v := range opts.Headers {

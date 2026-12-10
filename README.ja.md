@@ -194,14 +194,30 @@ looks:
   baseline: looks-known.json
   allow:
     - {page: /reports/print, check: light-box, selector: .app-paper, reason: "紙は白でよい"}
+  contrast:                    # スコープの中の axe-core color-contrast（dark・narrow・desktop、既定の言語）
+    min: 3                     # 比がこれより小さいものだけ数える（既定 3）
+    exclude: ['.app-placeholder']
+    recolor: {name: amber, vars: {'--primary-600': '#d97706'}}   # desktop で 2 回目。記録は desktop-amber
+  modals:                      # /orders#create というルートは /orders?action=create を開く
+    param: action
+    scope: '.app-modal'
+    locales: [ja, de]          # ダークに加えて流す言語（既定は locales のうち ja・zh_CN・zh_TW・de）
+    discover: 'button[data-action]'   # 任意。この属性が示すアクションも開く（属性の既定は data-action）
+  spa: {detect: 'typeof window.go === "function"', navigate: 'go({url})'}   # 1 つのタブで全ページを移る
 viewports:
-  - {name: reduced-motion, width: 1366, height: 900, media: {prefers-reduced-motion: reduce}}
+  - {name: reduced-motion, width: 1366, height: 900, media: {prefers-reduced-motion: reduce}}   # motion を流す
+  - {name: forced, width: 1366, height: 900, media: {forced-colors: active}}                    # forced-focus・forced-selected を流す
 ```
 
 - すべてのページを、有効なすべてのバリアント（ライト・ダーク・モバイル・RTL、または名前付きビューポート）で流します。ロケールごとに別の URL になるため、複数のタブで並列に流れます。`--all` は全ページを全バリアントで撮るようになりました。以前の動き（ダッシュボードとリソース一覧だけで dark / mobile / RTL）に戻すには `--key-screens-only` を付けます。
 - 指摘は `検査|ページ|言語|幅|種類` の鍵ごとに数えます。`baseline` ファイルの数を超えるとそのショットは FAIL、少ないときは注記だけです。baseline ファイルがなければ、すべての指摘が FAIL です。`--update-looks-baseline` は、流したバリアントの数だけを書き直し、ほかは残します。`reason` のない `allow` は無視されます。
 - レポートには、ショットごとの `looks` と、`summary.looks` の検査ごとの合計が入ります。window の `error` イベント（`ResizeObserver loop` を含む）と、処理されなかった Promise の reject も、コンソールエラーと同じ扱いで報告します。
 - ビューポートには `media:` を書けます（例：`prefers-reduced-motion: reduce`）。ページを読み込む前にエミュレートします。
+- `contrast` は、スコープがページにあるときだけ組み込みの axe-core（MPL-2.0。`THIRD_PARTY_NOTICES.md` 参照）を差し込み、比が 0 より大きく `min` より小さい `color-contrast` のノードを数えます。ロケールのバリアントと `media:` のあるバリアントは測りません。`recolor` は `:root` の CSS カスタムプロパティを書き換え、transition の終わりを待って、`desktop` バリアントで 2 回目を流します。統一の baseline の代わりに、`contrast.axe_baseline` に `{"<variant> <page>": {"color-contrast": n}}` 形式のファイルを指定できます。その場合、contrast の鍵は幅の代わりにバリアント名（`dark`、`desktop-amber`）を持ち、`--update-looks-baseline` は統一の baseline ファイルへ書きます。
+- `modals`：ルートを `path#actionName` と書くと（`--routes`・マニフェスト・`routes:` のどれでも）`path?<param>=actionName` を開き、`scope` が見えるまで待って、モーダルの中だけを、ダークとモーダル用の言語で検査します。鍵のページは `path#actionName` です。開かないモーダルは `modal action X did not open` で FAIL です。`discover` を指定すると、各ページで見つけたアクションも 2 回目のまとまりで開きます。
+- `spa`：最初のページで `detect` が真なら、1 つのタブで `navigate`（`{url}` は JS の文字列になります）を使って全ページを移り、最初のページへ戻ります。移るたびに、新しい JS エラーがないこと、スコープの要素と canvas が全読み込みより減っていないこと、id が重複していないことを確かめます。真でなければレポートに `spa skipped` と注記します。
+- `motion`（10ms まで・smooth スクロール・`element.animate()`）、`forced-focus`、`forced-selected` は、`media:` が `prefers-reduced-motion: reduce` または `forced-colors: active` のバリアントだけで流れます。動きを減らすバリアントには `finishMotion` を入れません。
+- 全体の `--timeout` に達すると、流せなかったショットは `SKIPPED` になり、レポートに `not run: --timeout N s reached` と出て、終了コードは 0 になりません。`--timeout` を指定しないときの既定は `ショット数 × 3 秒 ÷ 並列数`（最低 60 秒）まで伸び、値を表示します。検査は完全に読み込まれた http(s) の文書を待ち、準備できないときは looks の指摘ではなく `capture timing` の問題としてショットを FAIL にします。
 - `--looks` / `--looks=false` で検査をオン・オフします。マニフェストに `locales` があればロケールの一覧に使い、`rtl_supported` があれば、`--rtl=false` を渡さない限り RTL のショットも撮ります。
 
 ## Go テスト連携（`loupetest`）

@@ -16,10 +16,40 @@ type Looks struct {
 	Baseline       string       `json:"baseline,omitempty" yaml:"baseline,omitempty"`
 	Allow          []LooksAllow `json:"allow,omitempty" yaml:"allow,omitempty"`
 
-	// Read by the accessibility checks (axe contrast, modals, SPA navigation); kept as raw values here.
-	Contrast any `json:"contrast,omitempty" yaml:"contrast,omitempty"`
-	Modals   any `json:"modals,omitempty" yaml:"modals,omitempty"`
-	SPA      any `json:"spa,omitempty" yaml:"spa,omitempty"`
+	Contrast *LooksContrast `json:"contrast,omitempty" yaml:"contrast,omitempty"`
+	Modals   *LooksModals   `json:"modals,omitempty" yaml:"modals,omitempty"`
+	SPA      *LooksSPA      `json:"spa,omitempty" yaml:"spa,omitempty"`
+}
+
+// LooksContrast configures the `contrast` check (axe-core color-contrast inside the scope).
+type LooksContrast struct {
+	Min         float64       `json:"min,omitempty" yaml:"min,omitempty"`                   // only ratios below this count (default 3)
+	Exclude     []string      `json:"exclude,omitempty" yaml:"exclude,omitempty"`           // selectors axe does not look at
+	Recolor     *LooksRecolor `json:"recolor,omitempty" yaml:"recolor,omitempty"`           // second pass with CSS custom properties overridden
+	AxeBaseline string        `json:"axe_baseline,omitempty" yaml:"axe_baseline,omitempty"` // optional counts file in the {"<variant> <page>": {"color-contrast": n}} shape
+}
+
+// LooksRecolor is the second contrast pass at the desktop variant: Vars are set on :root, the result is recorded
+// under the variant name `desktop-<Name>`.
+type LooksRecolor struct {
+	Name string            `json:"name" yaml:"name"`
+	Vars map[string]string `json:"vars" yaml:"vars"`
+}
+
+// LooksModals configures the `modals` check: routes written `path#actionName` open `path?<Param>=actionName`.
+type LooksModals struct {
+	Param             string   `json:"param,omitempty" yaml:"param,omitempty"`                           // URL query parameter that opens an action
+	Scope             string   `json:"scope,omitempty" yaml:"scope,omitempty"`                           // selector of the open modal
+	Locales           []string `json:"locales,omitempty" yaml:"locales,omitempty"`                       // default: ja, zh_CN, zh_TW, de (those that are looks locales)
+	Discover          string   `json:"discover,omitempty" yaml:"discover,omitempty"`                     // selector of elements whose attribute names an action
+	DiscoverAttribute string   `json:"discover_attribute,omitempty" yaml:"discover_attribute,omitempty"` // default data-action
+}
+
+// LooksSPA configures the `spa` check: Detect is a JS expression that is truthy on an SPA-navigating app, Navigate a
+// JS template with {url} (a JS string literal) that navigates without a page load.
+type LooksSPA struct {
+	Detect   string `json:"detect,omitempty" yaml:"detect,omitempty"`
+	Navigate string `json:"navigate,omitempty" yaml:"navigate,omitempty"`
 }
 
 // LooksAllow is a reasoned exception. Entries without a reason are ignored.
@@ -76,13 +106,58 @@ func MergeLooks(defaults, override *Looks) *Looks {
 		}
 		out.Allow = append(out.Allow, l.Allow...)
 		if l.Contrast != nil {
-			out.Contrast = l.Contrast
+			c := LooksContrast{}
+			if out.Contrast != nil {
+				c = *out.Contrast
+			}
+			if l.Contrast.Min != 0 {
+				c.Min = l.Contrast.Min
+			}
+			if l.Contrast.Exclude != nil {
+				c.Exclude = l.Contrast.Exclude
+			}
+			if l.Contrast.Recolor != nil {
+				c.Recolor = l.Contrast.Recolor
+			}
+			if l.Contrast.AxeBaseline != "" {
+				c.AxeBaseline = l.Contrast.AxeBaseline
+			}
+			out.Contrast = &c
 		}
 		if l.Modals != nil {
-			out.Modals = l.Modals
+			m := LooksModals{}
+			if out.Modals != nil {
+				m = *out.Modals
+			}
+			if l.Modals.Param != "" {
+				m.Param = l.Modals.Param
+			}
+			if l.Modals.Scope != "" {
+				m.Scope = l.Modals.Scope
+			}
+			if l.Modals.Locales != nil {
+				m.Locales = l.Modals.Locales
+			}
+			if l.Modals.Discover != "" {
+				m.Discover = l.Modals.Discover
+			}
+			if l.Modals.DiscoverAttribute != "" {
+				m.DiscoverAttribute = l.Modals.DiscoverAttribute
+			}
+			out.Modals = &m
 		}
 		if l.SPA != nil {
-			out.SPA = l.SPA
+			s := LooksSPA{}
+			if out.SPA != nil {
+				s = *out.SPA
+			}
+			if l.SPA.Detect != "" {
+				s.Detect = l.SPA.Detect
+			}
+			if l.SPA.Navigate != "" {
+				s.Navigate = l.SPA.Navigate
+			}
+			out.SPA = &s
 		}
 	}
 	return &out

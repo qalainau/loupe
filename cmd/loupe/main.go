@@ -245,6 +245,9 @@ func runCheck(args []string) error {
 	if setFlags["looks"] {
 		opts.LooksOverride = &looks
 	}
+	if setFlags["timeout"] {
+		opts.TimeoutExplicit = true
+	}
 
 	// Multi-target sweep mode when `targets:` is defined in loupe.yaml and --url was not explicitly passed.
 	if cfg != nil && len(cfg.Targets) > 0 && !setFlags["url"] {
@@ -324,7 +327,10 @@ func runCheck(args []string) error {
 	}
 	raw, _ := json.MarshalIndent(rep, "", "  ")
 	fmt.Println(string(raw))
-	if rep.Summary.Fail > 0 || diffExceeded {
+	if rep.Incomplete != "" {
+		fmt.Fprintln(os.Stderr, "loupe:", rep.Incomplete)
+	}
+	if rep.Summary.Fail > 0 || rep.Incomplete != "" || diffExceeded {
 		os.Exit(2)
 	}
 	return nil

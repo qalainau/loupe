@@ -143,7 +143,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
-	installInitScripts(ctx, cl, opts.looks, len(grp.items[0].spec.Media) > 0)
+	installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(grp.extraHeaders))
 	for k, v := range opts.Headers {
@@ -398,6 +398,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			window.scrollTo(0, 0);
 		})()`, sp.Dark, dir)
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": toggleJS})
+		modalIssue := opts.looks.prepare(ctx, cl, sp)
 
 		// Wait 2 animation frames for CSS theme/viewport repaint
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
@@ -471,7 +472,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				img:            decoded,
 			},
 		}
-		if opts.looks != nil {
+		if modalIssue != "" {
+			out[i].res.Status = "FAIL"
+			out[i].res.Issues = append(out[i].res.Issues, modalIssue)
+		} else if opts.looks != nil {
 			opts.looks.runLooks(ctx, cl, sp, darkClassMissing, &out[i].res)
 		}
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
