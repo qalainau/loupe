@@ -488,3 +488,47 @@ func TestLooksTextSelectorsAndKeyShape(t *testing.T) {
 		t.Fatalf("want cjk-space in p.desc only and the shop:: key only: %v", ja)
 	}
 }
+
+// An app that keeps the locale in the session: ?lang= sets a cookie and a follow-up request (like a Livewire
+// re-render) renders with the cookie's locale. Locale variants loading at the same time must not share the cookie.
+func TestLocaleVariantsDoNotShareSession(t *testing.T) {
+	chromeOrSkip(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/session":
+			if c, err := r.Cookie("locale"); err == nil {
+				fmt.Fprint(w, c.Value)
+			}
+		case "/p":
+			lang := r.URL.Query().Get("lang")
+			if lang == "" {
+				lang = "en"
+			}
+			http.SetCookie(w, &http.Cookie{Name: "locale", Value: lang, Path: "/"})
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, `<!doctype html><html lang="%s"><head><meta charset="utf-8"></head><body><h1>Session locale page with enough text</h1>
+<p>Filler paragraph so the document has enough visible text content.</p>
+<script>setTimeout(() => fetch('/session').then(r => r.text()).then(l => { document.documentElement.lang = l }), 30)</script></body></html>`, lang)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	locales := []string{"ja", "de", "fr", "es", "it", "ko"}
+	opts := Options{
+		BaseURL: srv.URL, Dark: false, Mobile: false, Concurrency: len(locales),
+		RouteSpecs: []manifest.Route{{Name: "p", Path: "/p"}},
+		Looks: &manifest.Looks{
+			Locales: locales, LocaleParam: "lang", Checks: []string{"lang"},
+			Baseline: filepath.Join(t.TempDir(), "known.json"),
+		},
+	}
+	for round := 0; round < 3; round++ {
+		rep := runLooksPages(t, opts)
+		for _, s := range rep.Shots {
+			for _, f := range s.Looks {
+				t.Fatalf("round %d: %s took another tab's locale: %s", round, s.Spec.Name, f.Detail)
+			}
+		}
+	}
+}

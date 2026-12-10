@@ -537,6 +537,32 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		specs[i].BrowserContextID = id
 	}
 
+	// Locale variants each get their own BrowserContext. Apps often keep the chosen locale in the session, and tabs that
+	// share a cookie jar switch it under each other (an `it` page rendered in pt-BR while another tab loaded ?lang=pt_BR).
+	localeContexts := make(map[string]string)
+	for i := range specs {
+		if specs[i].Lang == "" {
+			continue
+		}
+		base := specs[i].BrowserContextID
+		key := base + "\x00" + specs[i].Lang
+		id := localeContexts[key]
+		if id == "" {
+			id, err = browser.CreateContext(ctx)
+			if err != nil {
+				return nil, err
+			}
+			localeContexts[key] = id
+			defer browser.DisposeContext(context.Background(), id)
+			if opts.Email != "" && opts.Password != "" && base != "" {
+				if err := copyLoginCookies(ctx, browser, base, id, baseURL); err != nil {
+					return nil, fmt.Errorf("initialize locale %q: %w", specs[i].Lang, err)
+				}
+			}
+		}
+		specs[i].BrowserContextID = id
+	}
+
 	// Without an explicit timeout the default grows with the planned work: shots x 3 s / concurrency, at least the default.
 	if !opts.TimeoutExplicit {
 		scaled := scaledTimeout(len(specs), opts.Concurrency)
