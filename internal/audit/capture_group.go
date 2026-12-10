@@ -99,8 +99,14 @@ func groupSpecs(specs []ShotSpec) []shotGroup {
 	return groups
 }
 
-// captureGroup loads a URL once in a tab, then switches viewport/dark/RTL in-place for each variant.
+// captureGroup loads a URL once in a new tab, then switches viewport/dark/RTL in-place for each variant.
 func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts Options) []indexedResult {
+	return captureGroupOn(ctx, browser, grp, opts, nil)
+}
+
+// captureGroupOn is captureGroup on a tab from slot: it reuses slot.page when that tab can load this group (same browser
+// context, a different document) and puts the tab back into slot when it is still good. A nil slot opens and closes a tab.
+func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts Options, slot *pageSlot) []indexedResult {
 	if len(grp.items) == 1 && len(grp.items[0].spec.Steps) > 0 {
 		res, err := captureShot(ctx, browser, grp.items[0].spec, opts)
 		if err != nil {
@@ -129,24 +135,50 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 	}
 
 	endTab := stage("tab open")
-	tab, err := browser.NewTabInContext(grp.browserContextID)
-	if err != nil {
-		endTab()
-		return failAll(err)
+	var page *pooledPage
+	if slot != nil && slot.page != nil {
+		if slot.keep && slot.page.ctxID == grp.browserContextID && slot.page.docURL != docKey(grp.url) {
+			page = slot.page
+		} else {
+			slot.page.close(browser)
+		}
+		slot.page = nil
 	}
-	defer func() { defer stage("tab close")(); browser.CloseTab(tab.ID) }()
-
-	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
+	reused := page != nil
+	if !reused {
+		tab, err := browser.NewTabInContext(grp.browserContextID)
+		if err != nil {
+			endTab()
+			return failAll(err)
+		}
+		cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
+		if err != nil {
+			endTab()
+			browser.CloseTab(tab.ID)
+			return failAll(err)
+		}
+		page = &pooledPage{tab: tab, cl: cl, ctxID: grp.browserContextID}
+	}
 	endTab()
-	if err != nil {
-		return failAll(err)
-	}
-	defer cl.Close()
+	cl := page.cl
+	healthy := false
+	defer func() {
+		if healthy && slot != nil && slot.keep {
+			slot.page = page
+			return
+		}
+		defer stage("tab close")()
+		page.close(browser)
+	}()
 
-	_, _ = cl.Call(ctx, "Page.enable", nil)
-	_, _ = cl.Call(ctx, "Runtime.enable", nil)
-	_, _ = cl.Call(ctx, "Network.enable", nil)
-	installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media)
+	if reused {
+		resetPage(ctx, cl, page)
+	} else {
+		_, _ = cl.Call(ctx, "Page.enable", nil)
+		_, _ = cl.Call(ctx, "Runtime.enable", nil)
+		_, _ = cl.Call(ctx, "Network.enable", nil)
+	}
+	page.scripts = installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(grp.extraHeaders))
 	for k, v := range opts.Headers {
@@ -189,7 +221,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		return n
 	}
 	stopEv := make(chan struct{})
+	evDone := make(chan struct{})
+	var mainFrame, docLoader string
 	go func() {
+		defer close(evDone)
 		for {
 			select {
 			case <-stopEv:
@@ -206,12 +241,28 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				case "Network.requestWillBeSent":
 					var p struct {
 						RequestID string `json:"requestId"`
+						LoaderID  string `json:"loaderId"`
+						FrameID   string `json:"frameId"`
 						Type      string `json:"type"`
 						Request   struct {
 							Method string `json:"method"`
 						} `json:"request"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						if reused {
+							// The tab still shows the previous page until the new document commits, and that page may keep
+							// requesting (and its requests are cancelled without an event). Only count requests of the new document.
+							if docLoader == "" {
+								if p.Type != "Document" {
+									continue
+								}
+								mainFrame, docLoader = p.FrameID, p.LoaderID
+							} else if p.Type == "Document" && p.FrameID == mainFrame {
+								docLoader = p.LoaderID // the page itself navigated on
+							} else if p.FrameID == mainFrame && p.LoaderID != docLoader {
+								continue
+							}
+						}
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
 							evMu.Lock()
 							inflight[p.RequestID] = struct{}{}
@@ -288,6 +339,11 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 						isFavicon404 := p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")
 						evMu.Lock()
 						rt, hasRT := reqStarted[p.RequestID]
+						if reused && !hasRT {
+							// A response of the page this tab showed before: not part of this group.
+							evMu.Unlock()
+							continue
+						}
 						if opts.AutoInputs && hasRT && rt.method == "GET" && p.Response.Status >= 200 && p.Response.Status < 300 {
 							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status,p.Response.Headers}
 						}
@@ -337,7 +393,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			}
 		}
 	}()
-	defer close(stopEv)
+	defer func() {
+		close(stopEv)
+		<-evDone
+	}()
 
 	if opts.ReadOnly {
 		if err := netIntercept.enableReadOnly(ctx, cl); err != nil {
@@ -350,6 +409,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
 	}
 	loadStarted := time.Now()
+	page.docURL = docKey(grp.url)
 	endNav := stage("navigate+load")
 	if err := navigate(ctx, cl, grp.url); err != nil {
 		endNav()
@@ -509,6 +569,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		}
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
 	}
+	healthy = true
 	return out
 }
 
