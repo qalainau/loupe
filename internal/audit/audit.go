@@ -106,6 +106,7 @@ type ShotSpec struct {
 	Dark             bool                       `json:"dark"`
 	RTL              bool                       `json:"rtl"`
 	Mobile           bool                       `json:"mobile"`
+	Touch            bool                       `json:"touch,omitempty"` // touch emulation without mobile (see Viewport.Touch); mobile implies it
 	WaitMs           int                        `json:"wait_ms"`
 	Persona          string                     `json:"persona,omitempty"`
 	BrowserContextID string                     `json:"-"`
@@ -125,6 +126,8 @@ type ShotSpec struct {
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
 type DOMAudit struct {
 	NavigationStatus   int      `json:"navigation_status,omitempty"`
+	ContentType        string   `json:"content_type,omitempty"` // document.contentType of the main document
+	FinalURL           string   `json:"final_url,omitempty"`    // URL the navigation ended on (after redirects)
 	Title              string   `json:"title"`
 	H1                 string   `json:"h1"`
 	InertiaComponent   string   `json:"inertia_component,omitempty"`
@@ -1313,6 +1316,8 @@ const auditJS = `(() => {
     sidebar_links: Array.from(new Set(sidebarLinks)),
     row_links: Array.from(new Set(rowLinks)).slice(0, 60),
     navigation_status: nav?.responseStatus || 0,
+    content_type: document.contentType || '',
+    final_url: (nav && nav.name) || location.href,
     ttfb_ms: ttfbMs,
     load_ms: loadMs
   });
@@ -1345,6 +1350,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		mergedHeaders[k] = v
 	}
 	mergedCookies := append(append([]CookieSpec(nil), opts.Cookies...), spec.ExtraCookies...)
+	mergedHeaders = prepareTabEmulation(ctx, cl, spec, mergedHeaders)
 	applyHeadersAndCookies(ctx, cl, spec.URL, mergedHeaders, mergedCookies)
 
 	if _, err := cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
@@ -1652,7 +1658,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	evMu.Unlock()
 
 	netIssues := resolveNetworkIssues(ctx, cl, nPend)
-	status, issues := evaluateAudit(spec, audit, cErrs, pExcs, hFails, stepFailures)
+	// With steps the page may end anywhere (a logout step lands on the login page on purpose), so only plain shots check it.
+	status, issues, nonHTML := evaluateDocument(spec, audit, opts, len(spec.Steps) > 0, cErrs, pExcs, hFails, stepFailures)
 	for _, st := range stepResults {
 		if st.Skipped != "" {
 			issues = append(issues, st.Skipped)
@@ -1684,6 +1691,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		SnapshotPath:   snapPath,
 		CookiesPath:    cookiesPath,
 		img:            decoded,
+	}
+	if nonHTML {
+		return result, nil
 	}
 	if opts.looks != nil {
 		opts.looks.runLooks(ctx, cl, spec, darkClassMissing, &result)

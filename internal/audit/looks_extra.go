@@ -349,7 +349,7 @@ func (p *looksPlan) splitModalRoutes(specs []ShotSpec) (plain, modal []ShotSpec,
 		s.URL = withQueryParam(base, p.modalParam(), fragment)
 		s.Modal = fragment
 		s.Steps = nil
-		s.Dark, s.Mobile, s.RTL, s.Media = false, false, false, nil
+		s.Dark, s.Mobile, s.Touch, s.RTL, s.Media = false, false, false, false, nil
 		s.Width, s.Height = 1440, 900
 		modal = append(modal, s)
 	}
@@ -365,12 +365,12 @@ func (p *looksPlan) modalVariants(base []ShotSpec, views []Viewport) ([]ShotSpec
 	var out []ShotSpec
 	for _, b := range base {
 		d := b
-		d.Dark, d.Mobile, d.RTL, d.Media = true, false, false, nil
+		d.Dark, d.Mobile, d.Touch, d.RTL, d.Media = true, false, false, false, nil
 		d.Width, d.Height, d.Variant = 1440, 900, ""
 		d.Name = b.Name + "-dark"
 		for _, v := range views {
 			if v.Dark && len(v.Media) == 0 {
-				d.Width, d.Height, d.Mobile, d.RTL, d.Variant = v.Width, v.Height, v.Mobile, v.RTL, v.Name
+				d.Width, d.Height, d.Mobile, d.Touch, d.RTL, d.Variant = v.Width, v.Height, v.Mobile, v.touchOn(), v.RTL, v.Name
 				d.Name = b.Name + "-" + v.Name
 				break
 			}

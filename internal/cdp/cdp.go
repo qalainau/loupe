@@ -39,7 +39,8 @@ type daemonState struct {
 // daemonFlags is bumped whenever the warm daemon's launch flags change, so a
 // daemon started by an older Loupe is replaced instead of reused.
 // 2: background timer/renderer throttling disabled.
-const daemonFlags = 2
+// 3: --enable-unsafe-swiftshader (software WebGL).
+const daemonFlags = 3
 
 func daemonStatePath() string {
 	home, err := os.UserHomeDir()
@@ -82,6 +83,8 @@ func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, err
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-gpu",
+		// With the GPU off, WebGL needs the software renderer; without it getContext('webgl2') is null and map libraries crash.
+		"--enable-unsafe-swiftshader",
 		"--disable-background-networking",
 		"--disable-sync",
 		"--metrics-recording-only",
@@ -281,6 +284,8 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-gpu",
+		// With the GPU off, WebGL needs the software renderer; without it getContext('webgl2') is null and map libraries crash.
+		"--enable-unsafe-swiftshader",
 		"--disable-background-networking",
 		"--disable-sync",
 		"--metrics-recording-only",

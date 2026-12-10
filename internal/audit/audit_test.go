@@ -51,11 +51,12 @@ func TestGroupSpecsInTabBatching(t *testing.T) {
 		{Name: "orders-step", URL: "http://x/admin/orders", Steps: []manifest.Step{{Action: "click", Text: "New"}}},
 	}
 	groups := groupSpecs(specs)
-	if len(groups) != 2 {
-		t.Fatalf("expected 2 groups (1 batched + 1 isolated step), got %d", len(groups))
+	// The mobile (touch) variant loads the page on its own: touch emulation only reaches documents loaded after it is on.
+	if len(groups) != 3 {
+		t.Fatalf("expected 3 groups (desktop+dark batched, mobile alone, isolated step), got %d", len(groups))
 	}
-	if len(groups[0].items) != 3 || len(groups[1].items) != 1 {
-		t.Fatalf("unexpected group sizes: %d, %d", len(groups[0].items), len(groups[1].items))
+	if len(groups[0].items) != 2 || len(groups[1].items) != 1 || len(groups[2].items) != 1 {
+		t.Fatalf("unexpected group sizes: %d, %d, %d", len(groups[0].items), len(groups[1].items), len(groups[2].items))
 	}
 }
 

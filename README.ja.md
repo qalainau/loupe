@@ -144,6 +144,10 @@ routes:
 
 名前付きビューポートを定義すると、既定のバリアントが置き換わります。アサーションと待機だけで構成されたシーケンスは、すべての名前付きビューポートで実行されます。それ以外のシーケンスは、最初の名前付きビューポートで 1 回だけ実行されます。コンテキストメニューを開く操作は、上記の `right_click` ステップで記述します。
 
+`mobile: true` のビューポートはタッチ端末としても動きます。ページを読み込む前にタッチエミュレーションを有効にするので、`(pointer: coarse)`・`(hover: none)`・`ontouchstart`・`navigator.maxTouchPoints` がスマートフォンと同じ値になり、デスクトップで読んだページを切り替えるのではなく、モバイル用に読み直します。幅の狭い非モバイルのビューポートでタッチだけ使いたいときは `touch: true` を付けます（`mobile: true` と `touch: false` の組み合わせは検証で弾きます）。
+
+ブラウザのロケールは固定です。日付や `Intl` の出力が OS の言語に左右されないよう、既定は `en-US`、looks のロケール別バリアントではそのロケール（`pt_BR` は `pt-BR`）を使い、`headers:` に指定がなければ同じ `Accept-Language` ヘッダーも送ります。Chrome はソフトウェア WebGL（SwiftShader）で動くので、WebGL 2 を使う地図ページも描画されます。ログインページではないページがログインページに飛ばされた場合（例: `/secret` が `/login` へ転送）は `redirected to the login page (/login)` で FAIL にします。意図した転送のルートには `expect_status`（302・401・403）を書いてください。HTML 以外のレスポンス（JSON・Web マニフェスト）はページとして検査せず、スクリーンショットと HTTP のチェックだけを行い、looks と DOM のチェックは流しません。
+
 保存される PNG は元のピクセルをそのまま保持し、セレクターに一致する領域がある場合は `*.png.mask.json` が PNG の隣に並びます。差分を比較するときは両方を一緒にコピーしてください。
 
 設定の検証には `loupe validate --config loupe.yaml` を実行します。MCP から実行するときは `loupe_check` に `{"config":"loupe.yaml"}` を渡します。

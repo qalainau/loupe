@@ -108,6 +108,7 @@ func (j *journeyTabs) open(ctx context.Context, st manifest.Step) (*journeyTab, 
 	if _, err = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}}}); err != nil {
 		return nil, err
 	}
+	headers = prepareTabEmulation(ctx, cl, j.spec, headers)
 	applyHeadersAndCookies(ctx, cl, dest.String(), headers, cookies)
 	n := &networkInterceptor{}
 	var count atomic.Int64

@@ -39,7 +39,7 @@ func docKey(u string) string { return strings.SplitN(u, "#", 2)[0] }
 func canReusePages(opts Options) bool { return !opts.ReadOnly && !opts.AutoInputs }
 
 // resetPage returns a kept tab to the state of a new one before the next group: no init scripts of the last group, no emulated
-// media, no extra headers, no session storage of the last page, and none of the last page's events.
+// media, no touch or locale override, no extra headers, no session storage of the last page, and none of the last page's events.
 func resetPage(ctx context.Context, cl *cdp.Client, page *pooledPage) {
 	// Session storage belongs to the tab (a new tab starts without it). Clearing it through the page only touches this tab;
 	// Storage.clearDataForOrigin would also clear the other workers' tabs of the same context.
@@ -50,6 +50,8 @@ func resetPage(ctx context.Context, cl *cdp.Client, page *pooledPage) {
 	page.scripts = nil
 	_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"media": "", "features": []map[string]string{}})
 	_, _ = cl.Call(ctx, "Network.setExtraHTTPHeaders", map[string]any{"headers": map[string]string{}})
+	// Touch and locale belong to the last group; the next one sets its own before it navigates.
+	clearTabEmulation(ctx, cl)
 	for {
 		select {
 		case <-cl.Events:

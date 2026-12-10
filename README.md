@@ -138,6 +138,10 @@ routes:
 
 Defining named viewports replaces the default variants. Sequences made entirely of assertions and waits run on every named viewport. All other sequences run once on the first named viewport. Interactive flows can trigger context menus with the `right_click` step shown above.
 
+A viewport with `mobile: true` is also a touch device: Loupe turns on touch emulation before the page loads, so `(pointer: coarse)`, `(hover: none)`, `ontouchstart` and `navigator.maxTouchPoints` behave as on a phone, and the page is loaded again for it instead of being resized. Set `touch: true` on a narrow non-mobile viewport to get touch alone (`touch: false` together with `mobile: true` is rejected by validation).
+
+Every tab uses a fixed browser locale, so dates and `Intl` output do not depend on the operating system: `en-US`, or the locale of a looks locale variant (`pt_BR` becomes `pt-BR`). Loupe sends a matching `Accept-Language` header unless you set one in `headers:`. Chrome runs with software WebGL (SwiftShader), so map pages that need WebGL 2 render. A page that was not a login page but ended up on one (for example `/secret` redirecting to `/login`) fails with `redirected to the login page (/login)`; set `expect_status` (302, 401 or 403) on routes that should do this. Responses that are not HTML (JSON, web manifests) are not inspected as pages: they keep their screenshot and HTTP checks, and no looks or DOM checks run.
+
 Captured PNGs retain their original pixels, and when a selector matches, Loupe saves its bounds in a `*.png.mask.json` file beside the image. Keep these files with the PNGs for `loupe diff`.
 
 Check the file locally with `loupe validate --config loupe.yaml`, or call the MCP `loupe_check` tool with `{"config":"loupe.yaml"}`.

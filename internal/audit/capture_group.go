@@ -81,7 +81,9 @@ func groupSpecs(specs []ShotSpec) []shotGroup {
 			})
 			continue
 		}
-		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL + "\x00" + mediaKey(sp.Media)
+		// Touch emulation only reaches documents loaded after it is switched on, so touch and non-touch variants cannot share a
+		// page load: a page loaded as desktop and then switched to mobile never ran its touch-dependent init code.
+		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL + "\x00" + mediaKey(sp.Media) + fmt.Sprintf("\x00%t\x00%t", sp.Mobile, sp.touchOn())
 		if gi, ok := keyToIdx[key]; ok {
 			groups[gi].items = append(groups[gi].items, indexedSpec{idx: i, spec: sp})
 		} else {
@@ -188,9 +190,10 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		mergedHeaders[k] = v
 	}
 	mergedCookies := append(append([]CookieSpec(nil), opts.Cookies...), grp.extraCookies...)
+	first := grp.items[0].spec
+	mergedHeaders = prepareTabEmulation(ctx, cl, first, mergedHeaders)
 	applyHeadersAndCookies(ctx, cl, grp.url, mergedHeaders, mergedCookies)
 
-	first := grp.items[0].spec
 	if _, err := cl.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
 		"width":             first.Width,
 		"height":            first.Height,
@@ -530,7 +533,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 
 		endMisc := stage("netIssues+snapshot+cookies")
 		netIssues := resolveNetworkIssues(ctx, cl, nPend)
-		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
+		status, issues, nonHTML := evaluateDocument(sp, auditData, opts, false, cErrs, pExcs, hFails, nil)
 		status, issues = applyTTFBWarning(status, issues, auditData.TTFBMs, opts.MaxTTFBMs)
 		var snapPath string
 		if opts.Snapshots || status != "PASS" {
@@ -558,6 +561,10 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 				CookiesPath:    cookiesPath,
 				img:            decoded,
 			},
+		}
+		if nonHTML {
+			// Nothing to look at in a JSON or manifest response; the screenshot stays, the page checks do not run.
+			continue
 		}
 		if modalIssue != "" {
 			out[i].res.Status = "FAIL"

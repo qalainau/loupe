@@ -328,7 +328,7 @@ func (p *looksPlan) localeSpecsFor(base []ShotSpec, views []Viewport, locales, d
 		}
 		out = append(out, ShotSpec{
 			RouteName: page.RouteName, ExpectStatus: page.ExpectStatus, Name: page.Name + "-" + locale + suffix, URL: target,
-			Width: v.Width, Height: v.Height, Dark: v.Dark, RTL: v.RTL, Mobile: v.Mobile, Media: v.Media, WaitMs: page.WaitMs,
+			Width: v.Width, Height: v.Height, Dark: v.Dark, RTL: v.RTL, Mobile: v.Mobile, Touch: v.touchOn(), Media: v.Media, WaitMs: page.WaitMs,
 			Persona: page.Persona, BrowserContextID: page.BrowserContextID, ExtraHeaders: page.ExtraHeaders, ExtraCookies: page.ExtraCookies,
 			Lang: locale, Variant: v.Name, Modal: page.Modal, skipViewports: true,
 		})
