@@ -134,8 +134,11 @@
     try { return element.closest(entry.selector) !== null; } catch { return false; }
   });
   const inScope = (element) => { try { return element.closest(scope) !== null; } catch { return false; } };
+  // Text checks also read the page's explanatory text outside the scope (looks.text_selectors).
+  const textSelectors = params.textSelectors || 'p, h1, h2, h3, h4, h5, h6, li, .prose';
+  const inText = (element) => { try { return element.closest(textSelectors) !== null; } catch { return false; } };
   const add = (check, element, detail, text) => {
-    if (!inScope(element) || isAllowed(check, element, text)) return;
+    if (!(inScope(element) || (check === 'cjk-space' && !params.modal && inText(element))) || isAllowed(check, element, text)) return;
     found.push({ check, kind: kindOf(element), sample: `${element.tagName.toLowerCase()}.${[...element.classList].join('.')} ${JSON.stringify(textOf(element).slice(0, 40))}`, detail });
   };
   const scrollContainer = (element) => {
@@ -203,7 +206,7 @@
 
   // cjk-space: half-width spaces between CJK characters (ja, zh_CN, zh_TW)
   if (on('cjk-space') && ['ja', 'zh_CN', 'zh_TW'].includes(params.lang)) {
-    const explanation = 'p, h1, h2, h3, h4, h5, h6, li, .prose';
+    const explanation = textSelectors;
     const skip = `${excluded}, script, style, noscript, pre, code`;
     // Text of the framework's own translation (looks.vendor_texts): a block whose whole text has that shape is not the app's.
     const vendor = (params.vendorTexts || []).map((source) => new RegExp(source, 'u'));
@@ -212,7 +215,7 @@
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const element = node.parentElement;
-      if (!element || element.closest(skip) || !(inScope(element) || element.closest(explanation)) || !visible(element) || inkless(element)) continue;
+      if (!element || element.closest(skip) || !(inScope(element) || inText(element)) || !visible(element) || inkless(element)) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       if (![...range.getClientRects()].some((box) => box.width > 0 && box.height > 0)) continue;

@@ -30,7 +30,9 @@ var watchErrorsJS string
 // forced-selected (looks_a11y.js, only on variants that emulate the feature) have their own runners.
 var looksAllChecks = []string{"errors", "lang", "keys", "clipped", "offscreen", "transparent", "covered", "cjk-space", "text-overlap", "light-box", "contrast", "spa", "modals", "motion", "forced-focus", "forced-selected"}
 
-var looksDefaultKeyPatterns = []string{`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$`, `[a-z0-9-]+::`}
+// The second shape is a namespaced key (`package::file.key`). It must start at a word boundary, so code in prose such as
+// `CustomerResource::quickLook()` is not taken for a key.
+var looksDefaultKeyPatterns = []string{`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$`, `(?<![A-Za-z0-9_\\])[a-z][a-z0-9-]*::[a-z0-9_-]`}
 
 const looksDefaultBaseline = "looks-known.json"
 
@@ -216,6 +218,7 @@ func (p *looksPlan) params(spec ShotSpec, darkClassMissing bool) map[string]any 
 		"scope":            p.scopeFor(spec),
 		"checks":           p.checkList(),
 		"keyPatterns":      p.keyPatterns,
+		"textSelectors":    p.cfg.TextSelectors,
 		"allow":            p.allowFor(looksPageOf(spec)),
 		"vendorTexts":      p.vendorSources(p.langOf(spec)),
 	}

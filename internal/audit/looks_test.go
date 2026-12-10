@@ -319,6 +319,10 @@ func looksServer() *httptest.Server {
 				html = "en" // the server forgot to switch <html lang>
 			}
 			fmt.Fprintf(w, looksTestPage, html)
+		case "/scoped":
+			fmt.Fprint(w, `<!doctype html><html lang="ja"><head><meta charset="utf-8"></head><body><h1>Scoped page with enough visible text</h1>
+<div class="app"><span>Configure it in CustomerResource::quickLook() on the resource.</span><span>shop::orders.title</span></div>
+<p class="desc">説明 文です。</p><div class="other">外 側です。</div></body></html>`)
 		case "/motion":
 			fmt.Fprint(w, `<!doctype html><html><head><title>full</title></head><body><h1>Motion preference page with enough text</h1><p>Some more text so the page is not empty.</p><script>document.title = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full'</script></body></html>`)
 		case "/errors":
@@ -448,5 +452,39 @@ func TestViewportMediaAndWindowErrorsThroughChrome(t *testing.T) {
 	}
 	if !windowError {
 		t.Fatal("a window error event must be reported with the console errors")
+	}
+}
+
+// cjk-space also reads explanatory text (looks.text_selectors) outside the scope, other text outside the scope is not
+// reported; a namespaced key is found but code in prose (`Class::method()`) is not taken for one.
+func TestLooksTextSelectorsAndKeyShape(t *testing.T) {
+	chromeOrSkip(t)
+	srv := looksServer()
+	defer srv.Close()
+	opts := Options{
+		BaseURL: srv.URL, Dark: false, Mobile: false,
+		RouteSpecs: []manifest.Route{{Name: "scoped", Path: "/scoped"}},
+		Looks: &manifest.Looks{
+			Scope: ".app", Locales: []string{"ja"}, LocaleParam: "lang",
+			Baseline: filepath.Join(t.TempDir(), "known.json"),
+			Checks:   []string{"cjk-space", "keys"},
+		},
+	}
+	rep := runLooksPages(t, opts)
+	ja := map[string]int{}
+	for _, s := range rep.Shots {
+		for _, f := range s.Looks {
+			ja[f.Check+"|"+f.Kind+"|"+f.Sample]++
+		}
+	}
+	var cjkDesc, cjkOther, key, code bool
+	for k := range ja {
+		cjkDesc = cjkDesc || strings.HasPrefix(k, "cjk-space|p.desc")
+		cjkOther = cjkOther || strings.HasPrefix(k, "cjk-space|div.other")
+		key = key || (strings.HasPrefix(k, "keys|") && strings.Contains(k, "shop::orders.title"))
+		code = code || (strings.HasPrefix(k, "keys|") && strings.Contains(k, "CustomerResource"))
+	}
+	if !cjkDesc || cjkOther || !key || code {
+		t.Fatalf("want cjk-space in p.desc only and the shop:: key only: %v", ja)
 	}
 }

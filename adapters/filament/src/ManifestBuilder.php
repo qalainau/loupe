@@ -155,6 +155,8 @@ class ManifestBuilder
             'contrast' => ['exclude' => ['.fi-ta-placeholder']],
             // Actions mounted from the URL (?action=name) open in a `.fi-modal-window`.
             'modals' => ['param' => 'action', 'scope' => '.fi-modal-window'],
+            // Page and section descriptions are explanatory text the cjk-space check also reads.
+            'text_selectors' => 'p, h1, h2, h3, h4, h5, h6, li, .prose, .fi-section-description, .fi-header-subheading',
         ];
 
         // A language switch is the only reliable sign that ?lang= selects a locale.

@@ -3,8 +3,11 @@ package manifest
 // Looks configures the looks-level visual checks. The same shape is read from the `looks` object of a manifest
 // (adapter defaults) and from the `looks:` section of loupe.yaml (overrides, field by field).
 type Looks struct {
-	Enabled        *bool        `json:"enabled,omitempty" yaml:"enabled,omitempty"`
-	Scope          string       `json:"scope,omitempty" yaml:"scope,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Scope   string `json:"scope,omitempty" yaml:"scope,omitempty"`
+	// TextSelectors: explanatory text outside the scope that the text checks (cjk-space) also read
+	// (default "p, h1, h2, h3, h4, h5, h6, li, .prose").
+	TextSelectors  string       `json:"text_selectors,omitempty" yaml:"text_selectors,omitempty"`
 	Checks         []string     `json:"checks,omitempty" yaml:"checks,omitempty"`
 	KeyPatterns    []string     `json:"key_patterns,omitempty" yaml:"key_patterns,omitempty"`
 	Locales        []string     `json:"locales,omitempty" yaml:"locales,omitempty"`
