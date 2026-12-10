@@ -431,8 +431,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			}
 
 			if opts.All {
-				// Generic --all sweep: discover all same-prefix sidebar links (up to 20 pages)
-				discovered := DiscoverSidebarPages(baseURL, dashRes.Audit.SidebarLinks, 20)
+				// Generic --all sweep: every same-prefix sidebar link. It used to stop at 20 pages without saying so.
+				discovered := DiscoverSidebarPages(baseURL, dashRes.Audit.SidebarLinks, 0)
 				for _, pageURL := range discovered {
 					name := sanitizeName(strings.TrimPrefix(pageURL, baseURL))
 					if name == "" || name == "root" {
@@ -1751,7 +1751,8 @@ func DiscoverSidebarPages(baseURL string, links []string, limit int) []string {
 			}
 			p = pu.Path
 		}
-		p = strings.Split(p, "?")[0]
+		// A link to a fragment (#section) is the same page, not another one.
+		p = strings.Split(strings.Split(p, "#")[0], "?")[0]
 		p = strings.TrimRight(p, "/")
 		if !strings.HasPrefix(p, prefix+"/") {
 			continue
@@ -1796,7 +1797,7 @@ func PickFirstResourceSlug(baseURL string, links []string) string {
 			continue
 		}
 		rest := strings.TrimPrefix(p, prefix+"/")
-		rest = strings.Split(rest, "?")[0]
+		rest = strings.Split(strings.Split(rest, "#")[0], "?")[0]
 		rest = strings.Trim(rest, "/")
 		if rest == "" || strings.Contains(rest, "/") || skip[rest] {
 			continue
