@@ -23,6 +23,8 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
+	Fault string `json:"-"`
+	SkipIngest bool `json:"-"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	AutoInputs      bool              `json:"auto_inputs,omitempty"`
 	Viewports []Viewport `json:"viewports,omitempty"`
@@ -80,6 +82,7 @@ type CookieSpec struct {
 
 // ShotSpec describes a single viewport/theme/persona capture target.
 type ShotSpec struct {
+	fault string
 	ExpectStatus     int                        `json:"expect_status,omitempty"`
 	Unsupported      []manifest.Unsupported     `json:"unsupported,omitempty"`
 	FieldValidation  []manifest.FieldValidation `json:"field_validation,omitempty"`
@@ -310,7 +313,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 		var kept []manifest.Route
 		for _, r := range routes {
-			if r.SideEffects {
+			if r.SideEffects || slices.ContainsFunc(r.Steps, func(s manifest.Step) bool { return s.Action == "arm_cleanup" }) {
 				skippedRoutes = append(skippedRoutes, manifest.Unsupported{Field: r.Name, Reason: "side effects disabled in read-only mode"})
 				continue
 			}
@@ -576,7 +579,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			return nil, fmt.Errorf("save manifest hashes: %w", err)
 		}
 	}
-	ingest.Send(rep, opts.ViewerURL)
+	if !opts.SkipIngest {
+		ingest.Send(rep, opts.ViewerURL)
+	}
 	return rep, nil
 }
 
@@ -1182,8 +1187,15 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 				case "Network.loadingFinished", "Network.loadingFailed":
 					var p struct {
 						RequestID string `json:"requestId"`
+						Canceled bool `json:"canceled"`
+						ErrorText string `json:"errorText"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						reason := p.ErrorText
+						if p.Canceled {
+							reason = "canceled"
+						}
+						netIntercept.finished(p.RequestID, reason)
 						evMu.Lock()
 						delete(inflight, p.RequestID)
 						evMu.Unlock()
@@ -1355,6 +1367,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 			_, err := writeScreenshot(ctx, browser, cl, p, opts.IgnoreSelectors)
 			return p, err
 		}
+			spec.fault = opts.Fault
 		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
 	}

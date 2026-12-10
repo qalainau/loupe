@@ -20,6 +20,7 @@ type netRule struct {
 
 // networkInterceptor manages CDP Fetch.requestPaused rules (slow / block / read-only) for a single tab.
 type networkInterceptor struct {
+	gate          *responseGate
 	watching      bool
 	requestFilter *manifest.RequestMatch
 	observed      map[string]int
@@ -62,11 +63,20 @@ func (n *networkInterceptor) addRule(ctx context.Context, cl *cdp.Client, r netR
 
 func (n *networkInterceptor) clear(ctx context.Context, cl *cdp.Client) error {
 	n.mu.Lock()
+	gate := n.gate
+	n.gate = nil
+	held := ""
+	if gate != nil {
+		held = gate.id
+	}
 	wasEnabled := n.enabled && !n.readOnly
 	n.rules = nil
 	n.enabled = n.readOnly
 	n.mu.Unlock()
 
+	if held != "" && !wasEnabled {
+		_, _ = cl.Call(ctx, "Fetch.continueRequest", map[string]any{"requestId": held})
+	}
 	if wasEnabled {
 		_, err := cl.Call(ctx, "Fetch.disable", nil)
 		return err
@@ -76,8 +86,10 @@ func (n *networkInterceptor) clear(ctx context.Context, cl *cdp.Client) error {
 
 func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, params json.RawMessage) {
 	var p struct {
-		RequestID string `json:"requestId"`
-		Request   struct {
+		RequestID      string `json:"requestId"`
+		NetworkID      string `json:"networkId"`
+		ResponseStatus int    `json:"responseStatusCode"`
+		Request        struct {
 			URL    string `json:"url"`
 			Method string `json:"method"`
 		} `json:"request"`
@@ -87,6 +99,22 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 	}
 
 	n.mu.Lock()
+	if p.ResponseStatus != 0 {
+		gate := n.gate
+		if gate != nil && gate.id == "" && gate.matches(gate.path, p.Request.Method, p.Request.URL) {
+			gate.id = p.RequestID
+			gate.oldNetworkID = p.NetworkID
+			close(gate.ready)
+			n.mu.Unlock()
+			return
+		}
+		if gate != nil && gate.id != "" && gate.latestNetworkID == "" && gate.matches(gate.latestPath, p.Request.Method, p.Request.URL) {
+			gate.latestNetworkID = p.NetworkID
+		}
+		n.mu.Unlock()
+		go cl.Call(ctx, "Fetch.continueRequest", map[string]any{"requestId": p.RequestID})
+		return
+	}
 	readOnly := n.readOnly
 	rules := append([]netRule(nil), n.rules...)
 	n.mu.Unlock()

@@ -235,3 +235,41 @@ suite.Run()
 ## 画像・動画付き完全ガイド
 
 実測ベンチマーク・実キャプチャ画像・1080p 解説動画つきの完全ガイドは [https://warpui.com/loupe](https://warpui.com/loupe) をご覧ください。
+
+## ワークフロー検査・ミューテーション・最小化（`main` / v0.2.0 以降）
+
+同梱デモを起動し、別端末で生成と検査を実行します。
+
+```bash
+go run ./testdata/workflows
+```
+
+```bash
+loupe generate --url http://127.0.0.1:8419 --include-action-success --out journeys.yaml
+loupe check --config journeys.yaml
+```
+
+不具合版をポート `8420` で別起動し、`--url` を上書きして検証できます。
+
+```bash
+go run ./testdata/workflows --broken --listen 127.0.0.1:8420
+loupe check --config journeys.yaml --url http://127.0.0.1:8420
+```
+
+生成される検査は、`output for` または `form.order_checks` による編集順の結果比較、`search_races` による古い検索応答の保留と解放、`actions[].single_request` の二重クリック、`persistence`（`save`・`saved` 確認・`reopen`・値や任意の順序の検証と `cleanup`/`cleaned`）、IME・貼り付け、`tab_order`・`restore_focus` を扱います。Chrome の変換中 Enter は OS の辞書候補を操作しません。
+
+保存確認と二重送信はテスト用データ限定のオプトインで、`--read-only` ではスキップされます。`--context`/`--source` と `--ai-plan` または `--ai-command` を使えば、AI に順序比較を提案させることもできます。
+
+既定で読み取り専用のミューテーション（`clear-on-click`、`context-click`、`drop-noop`。結果は `detected`/`survived`/`not_applied`/`inconclusive`）を実行できます。
+
+```bash
+loupe mutate --config journeys.yaml --out .loupe/mutations
+```
+
+`broken.yaml` の `url` を `8420` に変えて次を実行すると、元の手順とエラーを再現して短縮します。
+
+```bash
+loupe minimize --config broken.yaml --route order-input-order-1 --control-url http://127.0.0.1:8419 --out minimal.yaml
+```
+
+設定の詳細は [testdata/workflows/server.go](testdata/workflows/server.go) の contract 実例を参照してください。

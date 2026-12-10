@@ -194,3 +194,41 @@ When a framework adapter serves `GET {prefix}/_loupe/manifest.json`, Loupe autom
 - Clipped interactive elements outside the viewport
 - Exposed translation keys (`asaka.*`, `filament.*`, `validation.*`, `auth.*`)
 - Light / Dark / Mobile / RTL variants in parallel
+
+## Workflow checks, mutation, and minimization (`main`, post-v0.2.0)
+
+Start the workflow demo, then generate and run checks from another terminal:
+
+```bash
+go run ./testdata/workflows
+```
+
+```bash
+loupe generate --url http://127.0.0.1:8419 --include-action-success --out journeys.yaml
+loupe check --config journeys.yaml
+```
+
+Run the broken build on port `8420` and override `--url`:
+
+```bash
+go run ./testdata/workflows --broken --listen 127.0.0.1:8420
+loupe check --config journeys.yaml --url http://127.0.0.1:8420
+```
+
+Generated checks cover edit-order comparisons (`output for` or `form.order_checks`), stale search races (`search_races` holds and releases older responses), double-clicks (`actions[].single_request`), `persistence` (save, `saved` confirmation, reopen, value/optional order, and `cleanup`/`cleaned`), IME and paste, and `tab_order`/`restore_focus`. Enter during Chrome IME composition does not drive OS dictionary candidates.
+
+Persistence and double-submit checks are opt-in for test data only (`--read-only` skips them). AI can suggest edit-order comparisons via `--context`/`--source` with `--ai-plan` or `--ai-command`.
+
+Run read-only-by-default mutations (`clear-on-click`, `context-click`, `drop-noop`; results: `detected`, `survived`, `not_applied`, `inconclusive`):
+
+```bash
+loupe mutate --config journeys.yaml --out .loupe/mutations
+```
+
+To reproduce the original steps and error and shrink them, change `url` to port `8420` in `broken.yaml` and run:
+
+```bash
+loupe minimize --config broken.yaml --route order-input-order-1 --control-url http://127.0.0.1:8419 --out minimal.yaml
+```
+
+See the contract example in [testdata/workflows/server.go](testdata/workflows/server.go) for config details.

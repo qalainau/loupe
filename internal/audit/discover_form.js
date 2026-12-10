@@ -34,7 +34,23 @@
     const dialog=document.getElementById(b.getAttribute('aria-controls')||'');
     if(!dialog?.matches('dialog,[role=dialog],[role=alertdialog]'))continue;
     const close=buttons(dialog).filter(e=>/^(close|cancel|閉じる|キャンセル)$/i.test(label(e)));
-    if(close.length===1)actions.push({name:b.id||label(b),label:label(b),modal:true,close_button:true,selector:selector(b),dialog:selector(dialog),close:selector(close[0])});
+    if(close.length===1)actions.push({name:b.id||label(b),label:label(b),modal:true,restore_focus:dialog.tagName==="DIALOG",close_button:true,selector:selector(b),dialog:selector(dialog),close:selector(close[0])});
   }
-  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{wizards,actions}};
+  const outputs=Array.from(document.querySelectorAll('output'));
+  const order_checks=[];
+  for(const out of outputs){
+    const ins=Array.from(out.htmlFor,id=>document.getElementById(id));
+    if(ins.length>=2 && ins.every(e=>controls.includes(e)))order_checks.push({fields:ins.map(selector),output:selector(out)});
+  }
+  // Infer one ordinary adjacent pair. Explicit tabindex and composite widgets
+  // have application-specific navigation and can declare tab_order instead.
+  let tab_order=[];
+  if(!document.querySelector('[tabindex]:not([tabindex="0"]):not([tabindex="-1"]),iframe')){
+    const focusables=Array.from(document.querySelectorAll('a[href],button,input,textarea,select,[tabindex],[contenteditable],summary,audio[controls],video[controls]')).filter(e=>
+      e.tabIndex>=0 && !e.matches(':disabled') && !e.closest('[inert]') && e.getClientRects().length && getComputedStyle(e).visibility==='visible');
+    const plain=e=>e?.matches('input:not([type]),input[type=text],textarea,input[type=email],input[type=search],input[type=number]');
+    const i=focusables.findIndex((e,i)=>plain(e) && plain(focusables[i+1]) && e.form && e.form===focusables[i+1].form);
+    if(i>=0)tab_order=focusables.slice(i,i+2).map(selector);
+  }
+  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{wizards,actions,order_checks,tab_order,outputs:outputs.map(selector)}};
 })()

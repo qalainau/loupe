@@ -76,7 +76,7 @@ func TestUnsupportedPageRetainedAlongsideExecutableRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Routes) != 1 || len(cfg.UnsupportedPages["editor"]) != 1 || cfg.UnsupportedPages["editor"][0].Field != "cover" {
+	if len(cfg.Routes) != 2 || len(cfg.UnsupportedPages["editor"]) != 1 || cfg.UnsupportedPages["editor"][0].Field != "cover" {
 		t.Fatal(cfg)
 	}
 }

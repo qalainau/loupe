@@ -1,0 +1,34 @@
+<meta charset="utf-8"><title>Order form</title>
+<h1>Order form</h1>
+<span id="absent" hidden>No saved test record</span><form id="order">
+<label>Name <input id="name"></label>
+<label>Quantity <input type="number" id="qty"></label>
+<label>Price <input type="number" id="price"></label>
+<output id="total" for="qty price">0</output>
+<button type="button" id="save">Save</button><span id="saved" hidden>Saved</span>
+</form>
+<button id="remove">Remove test record</button><span id="cleaned" hidden>Removed</span>
+<label>Search <input type="search" id="search"></label><output id="result"></output>
+<button id="open">Details</button><dialog><p>Details</p><button id="close">Close</button></dialog>
+<button id="once">Send once</button>
+<script>
+const el=id=>document.getElementById(id);
+const text=el('name');
+fetch('/record').then(async r=>{text.value=await r.json();el('absent').hidden=r.headers.has('X-Record-Exists')});
+el('qty').oninput=el('price').oninput=e=>{
+  if(!broken || e.target.id==='price') el('total').value=Number(el('qty').value)*Number(el('price').value);
+};
+el('search').oninput=async e=>{
+  const q=e.target.value;
+  const value=await (await fetch('/search?q='+encodeURIComponent(q))).text();
+  if(broken || el('search').value===q)el('result').value=value;
+};
+el('save').onclick=async()=>{await fetch('/record',{method:'POST',body:new URLSearchParams({name:text.value})});el('saved').hidden=false};
+el('remove').onclick=async()=>{await fetch('/record',{method:'DELETE'});el('cleaned').hidden=false};
+el('open').onclick=()=>document.querySelector('dialog').showModal();
+el('close').onclick=()=>{document.querySelector('dialog').close();if(broken)el('search').focus()};
+el('order').onsubmit=e=>e.preventDefault();
+text.onkeydown=e=>{if(broken && e.key==='Enter' && e.isComposing)el('order').requestSubmit()};
+let sent=false;
+el('once').onclick=()=>{if(!sent || broken)fetch('/once',{method:'POST'});sent=true};
+</script>

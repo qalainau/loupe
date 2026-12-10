@@ -64,13 +64,14 @@ func waitStable(ctx context.Context, cl *cdp.Client, quietMs, maxWaitMs int) {
 
 // StepResult records the outcome of a single interaction/assertion step.
 type StepResult struct {
-	Skipped    string `json:"skipped,omitempty"`
-	Action     string `json:"action"`
-	Target     string `json:"target,omitempty"`
-	OK         bool   `json:"ok"`
-	Error      string `json:"error,omitempty"`
-	SnapPath   string `json:"snap_path,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
+	FaultApplied bool   `json:"fault_applied,omitempty"`
+	Skipped      string `json:"skipped,omitempty"`
+	Action       string `json:"action"`
+	Target       string `json:"target,omitempty"`
+	OK           bool   `json:"ok"`
+	Error        string `json:"error,omitempty"`
+	SnapPath     string `json:"snap_path,omitempty"`
+	DurationMs   int64  `json:"duration_ms"`
 }
 
 // Shared JS helper to resolve an element by CSS selector, form label, or button/link visible text.
@@ -152,6 +153,9 @@ func runSteps(
 	var results []StepResult
 	var failures []string
 	var checkpoint actionCheckpoint
+	observations := &outputObservations{outputs: map[string]outputSample{}, edited: map[string]bool{}}
+	var cleanup *manifest.Step
+	var edited string
 
 	settle := func() {
 		if inflightCount != nil {
@@ -169,8 +173,46 @@ func runSteps(
 		res := StepResult{Action: st.Action, Target: stepTargetSummary(st), OK: true}
 		var err error
 
+		if spec.fault == "context-click" && st.Action == "right_click" {
+			st.Action = "click"
+			res.FaultApplied = true
+		}
+		if spec.fault == "drop-noop" && st.Action == "drag" {
+			res.FaultApplied = true
+			results = append(results, res)
+			continue
+		}
 		switch st.Action {
-		case "mark_requests", "assert_request", "assert_no_request", "mark_document", "assert_reloaded", "assert_same_document", "remember_form_values", "assert_form_values", "assert_form_changed":
+		case "confirm_cleanup":
+			if cleanup == nil {
+				err = fmt.Errorf("missing arm_cleanup")
+			} else {
+				cleanup.CleanupGuard = nil
+			}
+		case "arm_cleanup":
+			if st.Selector == "" {
+				err = fmt.Errorf("cleanup requires an explicit selector")
+				break
+			}
+			copy := st
+			cleanup = &copy
+		case "revisit":
+			err = revisit(ctx, cl, spec.URL, st.Value)
+			if err == nil {
+				settle()
+			}
+		case "require_visible", "require_new_values", "wait_output", "remember_output", "assert_same_output", "assert_output", "assert_focus", "ime_commit", "paste", "select_all":
+			err = workflowInput(ctx, cl, st, observations)
+		case "hold_response", "wait_held", "release_response":
+			if netIntercept == nil {
+				err = fmt.Errorf("network interceptor unavailable")
+				break
+			}
+			err = netIntercept.responseStep(ctx, cl, st)
+			if err == nil && st.Action == "release_response" {
+				settle()
+			}
+		case "mark_requests", "assert_request", "assert_no_request", "assert_request_count", "mark_document", "assert_reloaded", "assert_same_document", "remember_form_values", "assert_form_values", "assert_form_changed":
 			err = checkpoint.verify(ctx, cl, netIntercept, st)
 		case "goto":
 			targetURL := resolveRouteURL(baseURL, st.Value)
@@ -490,7 +532,27 @@ func runSteps(
 			err = fmt.Errorf("unknown step action %q", st.Action)
 		}
 
+		if err == nil && st.Selector != "" {
+			switch st.Action {
+			case "fill", "type", "press", "select", "check", "uncheck", "ime_commit", "paste":
+				observations.edited[st.Selector] = true
+			}
+		}
+		if err == nil && (st.Action == "fill" || st.Action == "type") && st.Selector != "" {
+			edited = st.Selector
+		}
+		if err == nil && spec.fault == "clear-on-click" && st.Action == "click" && edited != "" {
+			var applied bool
+			err = readJS(ctx, cl, fmt.Sprintf(`(()=>{const e=document.querySelector(%s); if(!e || !e.value) return false; e.value=''; e.dispatchEvent(new Event('input',{bubbles:true})); return true})()`, jsStr(edited)), &applied)
+			res.FaultApplied = applied
+		}
 		res.DurationMs = time.Since(t0).Milliseconds()
+		if err == errWorkflowPrecondition {
+			res.OK = false
+			res.Skipped = err.Error()
+			results = append(results, res)
+			break
+		}
 		if err == errAmbientRequests {
 			res.OK = false
 			res.Skipped = err.Error()
@@ -514,6 +576,15 @@ func runSteps(
 		if err != nil {
 			break // Stop flow on first failed step so cascading errors don't obscure root cause
 		}
+	}
+	if cleanup != nil {
+		err := runCleanup(ctx, cl, spec.URL, *cleanup)
+		res := StepResult{Action: "cleanup", Target: cleanup.Selector, OK: err == nil}
+		if err != nil {
+			res.Error = err.Error()
+			failures = append(failures, "cleanup: "+err.Error())
+		}
+		results = append(results, res)
 	}
 	return results, failures
 }

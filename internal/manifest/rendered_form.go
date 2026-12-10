@@ -4,6 +4,35 @@ package manifest
 // paths from Chrome. A framework field keeps its name throughout the generated YAML.
 func (r *Route) AttachRenderedForm(actual Route) {
 	r.Path = actual.Path
+	// Preserve declared workflow contracts while supplementing missing metadata from HTML.
+	if r.Form != nil && actual.Form != nil {
+		if r.Form.Outputs == nil {
+			r.Form.Outputs = actual.Form.Outputs
+		}
+		if r.Form.TabOrder == nil {
+			r.Form.TabOrder = actual.Form.TabOrder
+		}
+		if r.Form.OrderChecks == nil {
+			names := map[string]string{}
+			for _, dom := range actual.FieldValidation {
+				for _, field := range r.FieldValidation {
+					if dom.Selector != "" && dom.Selector == field.Selector || dom.Binding != "" && (dom.Binding == field.Binding || dom.Binding == field.Field || dom.Binding == field.ID) {
+						names[dom.Field] = field.Field
+						break
+					}
+				}
+			}
+			for _, check := range actual.Form.OrderChecks {
+				check.Fields = append([]string(nil), check.Fields...)
+				for i, n := range check.Fields {
+					if field, ok := names[n]; ok {
+						check.Fields[i] = field
+					}
+				}
+				r.Form.OrderChecks = append(r.Form.OrderChecks, check)
+			}
+		}
+	}
 	if r.Form != nil && len(r.FieldValidation) > 0 {
 		if actual.Form != nil {
 			r.Form.Exploration = actual.Form.Exploration

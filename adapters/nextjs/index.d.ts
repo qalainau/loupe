@@ -32,6 +32,11 @@ export interface LoupeActionOutcome {
 }
 
 export interface LoupeFormContract {
+  outputs?: string[];
+  order_checks?: Array<{ fields: string[]; output: string; values?: Record<string, string>; expected?: string }>;
+  search_races?: Array<{ field: string; first: string; latest: string; hold_path: string; latest_path: string; settled?: string; observe_ms?: number; output: string; expected: string }>;
+  persistence?: { preflight?: string; absent?: string; fields: string[]; save: string; saved: string; reopen: string; cleanup?: string; cleaned?: string; order_scope?: string; order?: string[] };
+  tab_order?: string[];
   paths?: Record<string, Array<{
     action: 'click' | 'wait_visible' | 'wait_hidden' | 'select' | 'fill' | 'check' | 'uncheck';
     selector: string;
@@ -46,6 +51,8 @@ export interface LoupeFormContract {
     dialog?: string;
     close_button?: boolean;
     close?: string;
+    restore_focus?: boolean;
+    single_request?: { method: string; path: string };
     confirm_selector?: string;
     form_selector?: string;
     cancel?: LoupeActionOutcome;

@@ -29,6 +29,17 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "mutate", "minimize":
+		var err error
+		if os.Args[1] == "mutate" {
+			err = runMutate(os.Args[2:])
+		} else {
+			err = runMinimize(os.Args[2:])
+		}
+		if err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "loupe %s: %v\n", os.Args[1], err)
+			os.Exit(1)
+		}
 	case "generate":
 		if err := runGenerate(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "loupe generate:", err)
@@ -94,6 +105,8 @@ Usage:
 
 Commands:
   generate  Generate interaction scenarios from a manifest or rendered form, optionally with AI
+  mutate    Measure which interaction scenarios detect injected browser faults
+  minimize  Reduce a failing route to a verified replayable YAML
   validate  Validate configuration before capture
   init    Create a starter loupe.yaml config file in the current directory
   check   Capture routes (or multi-site targets:) in parallel, run DOM audits, and render a Contact Sheet PNG

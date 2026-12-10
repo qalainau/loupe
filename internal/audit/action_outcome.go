@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
@@ -21,7 +22,7 @@ type actionCheckpoint struct {
 
 func (c *actionCheckpoint) verify(ctx context.Context, cl *cdp.Client, network *networkInterceptor, st manifest.Step) error {
 	switch st.Action {
-	case "mark_requests", "assert_request", "assert_no_request":
+	case "mark_requests", "assert_request", "assert_no_request", "assert_request_count":
 		if network == nil {
 			return fmt.Errorf("network observer unavailable")
 		}
@@ -52,6 +53,16 @@ func (c *actionCheckpoint) verify(ctx context.Context, cl *cdp.Client, network *
 			}
 		}
 		c.baseline = nil
+		if st.Action == "assert_request_count" {
+			if total != newRequests {
+				return errAmbientRequests
+			}
+			want, e := strconv.Atoi(st.Value)
+			if e != nil || want < 0 || total != want {
+				return fmt.Errorf("expected %s matching requests, observed %d", st.Value, total)
+			}
+			return nil
+		}
 		if total > 0 && newRequests == 0 {
 			return errAmbientRequests
 		}

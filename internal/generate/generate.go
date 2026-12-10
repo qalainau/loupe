@@ -82,7 +82,7 @@ type Config struct {
 	Routes           []Route                           `yaml:"routes"`
 }
 
-const instructions = `Design additional functional UI tests for this form and the user's intent. Return a JSON object {"scenarios":[{"name":"short-ascii-slug","route":"page name","steps":[{"target":"exact target key","action":"one of its allowed actions","value":"synthetic input if needed"}]}]}. Use only listed routes and targets. Read the labels, constraints, step order and existing rule_scenarios. Exercise plausible user journeys such as changing a prior answer, retrying after a boundary error, or opening and cancelling a modal midway. Include an observable assertion after each meaningful transition. Each scenario starts on a fresh visit. Do not duplicate existing scenarios. Use only fictional data. Do not submit a form or confirm an action.`
+const instructions = `Design additional functional UI tests for this form and the user's intent. Return a JSON object {"scenarios":[{"name":"short-ascii-slug","route":"page name","steps":[{"target":"exact target key","action":"one of its allowed actions","value":"synthetic input if needed"}]}]}. Use only listed routes and targets. Read the labels, constraints, step order and existing rule_scenarios. Exercise plausible user journeys such as changing a prior answer, retrying after a boundary error, or opening and cancelling a modal midway. Include an observable assertion after each meaningful transition. Each scenario starts on a fresh visit. For independent inputs and an observed output, use remember_output, revisit, repeat the edits in a different order and assert_same_output when the supplied specification supports equivalence. Do not duplicate existing scenarios. Use only fictional data. Do not submit a form or confirm an action.`
 
 func Build(routes []manifest.Route, intent string) Context {
 	return BuildWithActionSuccess(routes, intent, false)
@@ -266,7 +266,7 @@ func buildPage(r manifest.Route, includeSuccess bool) (Page, []Scenario) {
 	for i, a := range form.Actions {
 		if !a.Modal {
 			generateActionSuccess(&p, fmt.Sprintf("action.%d", i+1), a, includeSuccess, add)
-			if a.Success == nil {
+			if a.Success == nil && a.SingleRequest == nil {
 				p.skip(a.Name, "action has no declared successful outcome")
 			}
 			continue
@@ -500,6 +500,7 @@ func buildPage(r manifest.Route, includeSuccess bool) (Page, []Scenario) {
 		add(key+"-cancel", steps)
 		generateActionSuccess(&p, key, actions[key], includeSuccess, add)
 	}
+	workflowScenarios(&p,r,form,prefixes,includeSuccess,add)
 	return p, scenarios
 }
 
