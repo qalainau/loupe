@@ -10,6 +10,7 @@ namespace {
     require __DIR__ . '/../src/DependencyHasher.php';
     require __DIR__ . '/../src/VendorTexts.php';
     require __DIR__ . '/../src/FieldValidation.php';
+    require __DIR__ . '/../src/UrlActions.php';
     require __DIR__ . '/../src/ManifestBuilder.php';
 }
 
