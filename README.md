@@ -152,7 +152,7 @@ Looks checks read the settled page in every variant and report problems a screen
 looks:
   scope: '[class*="app-"]'   # only elements inside this selector count (default: body)
   checks: [errors, lang, keys, clipped, offscreen, transparent, covered, cjk-space, text-overlap, light-box]
-  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '[a-z0-9-]+::']
+  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '(?<![A-Za-z0-9_\\@-]|<\/?)[a-z][a-z0-9-]*::[a-z0-9_-]']   # the default; a `name::` in a tag written in text (`<x-shop::footer />`) or in code, kbd, samp, pre is not a key
   locales: [ja, de, fr]        # default: the manifest's locales minus the first
   locale_param: lang           # or locale_url: '{url}?lang={locale}'
   locale_viewport: narrow      # default: the narrowest viewport
@@ -236,9 +236,11 @@ When a framework adapter serves `GET {prefix}/_loupe/manifest.json`, Loupe autom
 - HTTP 4xx / 5xx network responses (with response body snippets & slow API >1500ms capture in `network_issues`)
 - HTTPS TLS certificate expiry (`--tls-warn-days`, default 14d) & page TTFB (`--max-ttfb-ms`)
 - Horizontal overflow (`scrollWidth > clientWidth`)
-- Broken images (`naturalWidth === 0`)
-- Clipped interactive elements outside the viewport
+- Broken images: a visible `<img>` with a real address that finished loading with no pixels (empty `src=""` placeholders, hidden images and lazy images that were never requested do not count)
+- Clipped interactive elements outside the viewport (buttons cut off by a clipping ancestor, such as a screen-reader-only layer, or hidden with `.sr-only`, `aria-hidden` or a 1px clip do not count)
+- White background leaks in dark mode (when `looks:` is on with its `light-box` check, that check replaces this one and honors `looks.scope` and `looks.allow`; otherwise `ignore_selectors` excuses an element)
 - Exposed translation keys (`asaka.*`, `filament.*`, `validation.*`, `auth.*`)
+- MHTML snapshots are saved for every FAIL shot and for the first 20 WARN shots of a run (a run with hundreds of warnings stays fast); pass `--snapshots` to save one for every shot
 - Light / Dark / Mobile / RTL variants in parallel
 
 ## Workflow checks, mutation, and minimization (0.3.0)

@@ -490,7 +490,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		endRaf()
 		endAudit := stage("auditJS")
 		evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
-			"expression":    auditJS,
+			"expression":    auditExpression(opts),
 			"returnByValue": true,
 		})
 		endAudit()
@@ -533,7 +533,7 @@ func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, op
 		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
 		status, issues = applyTTFBWarning(status, issues, auditData.TTFBMs, opts.MaxTTFBMs)
 		var snapPath string
-		if opts.Snapshots || status != "PASS" {
+		if opts.wantSnapshot(status) {
 			endSnap := stage("mhtml snapshot")
 			snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, sp.Name)
 			endSnap()

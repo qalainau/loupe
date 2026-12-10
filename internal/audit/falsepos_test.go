@@ -1,0 +1,174 @@
+package audit
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/qalainau/loupe/internal/manifest"
+)
+
+const falsePosHead = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1">`
+
+func falsePosServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		filler := `<h1>False positive page with enough visible text</h1><p>Filler paragraph so the document has enough visible text.</p>`
+		switch r.URL.Path {
+		case "/images-placeholder":
+			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<img src="" class="editor" width="0" height="0"><img src="" style="display:none"><img src="/missing.png" style="display:none"></body></html>`)
+		case "/images-broken":
+			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<img src="" class="editor"><img src="/missing.png" width="40" height="40" alt="x"></body></html>`)
+		case "/missing.png":
+			http.NotFound(w, r)
+		case "/clip-sr":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0}.sr{position:absolute;right:0;top:100px;width:16px;overflow:hidden}.sr button{width:120px;display:block}</style></head><body>`+filler+
+				`<div class="sr"><button>one</button><button>two</button></div>
+<span class="sr-only"><button style="position:absolute;left:370px;top:200px;width:100px">hidden</button></span>
+<div aria-hidden="true"><button style="position:absolute;left:370px;top:300px;width:100px">aria</button></div>
+<button style="position:absolute;left:370px;top:400px;width:100px;clip:rect(0,0,0,0)">tiny</button></body></html>`)
+		case "/clip-real":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0}</style></head><body>`+filler+`<button style="position:absolute;left:340px;top:300px;width:120px">Sticks out</button></body></html>`)
+		case "/white-dark":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0;background:#111;color:#eee}.mock{width:100%;height:600px;background:#fff}</style></head><body><script>document.documentElement.classList.add('dark')</script><main>`+filler+`<div class="mock">mock</div></main></body></html>`)
+		case "/keys":
+			fmt.Fprint(w, `<!doctype html><html lang="ja"><head><meta charset="utf-8"></head><body><h1>Keys page with enough visible text</h1>
+<p>Render it with <x-warp-megamenu::footer menu="site" /> in the layout.</p>
+<p>Close with &lt;/x-warp-megamenu::footer&gt; or @warp-megamenu::footer.</p>
+<p><kbd>shop::inline.key</kbd> <samp>shop::sample.key</samp> <code>shop::code.key</code></p>
+<span>filament-warp-table::labels.save</span><div>messages::foo.bar</div></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func shotNamed(t *testing.T, rep *Report, name string) ShotResult {
+	t.Helper()
+	for _, s := range rep.Shots {
+		if s.Spec.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("shot %q not found", name)
+	return ShotResult{}
+}
+
+func TestBrokenImagesIgnorePlaceholdersThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	srv := falsePosServer()
+	defer srv.Close()
+	rep := runLooksPages(t, Options{BaseURL: srv.URL, RouteSpecs: []manifest.Route{{Name: "ph", Path: "/images-placeholder"}, {Name: "bad", Path: "/images-broken"}}})
+	if n := shotNamed(t, rep, "ph").Audit.BrokenImages; n != 0 {
+		t.Fatalf("empty or hidden images must not count, got %d", n)
+	}
+	if n := shotNamed(t, rep, "bad").Audit.BrokenImages; n != 1 {
+		t.Fatalf("one visible image with a missing file must count, got %d", n)
+	}
+}
+
+func TestClippedElementsSkipHiddenLayersThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	srv := falsePosServer()
+	defer srv.Close()
+	rep := runLooksPages(t, Options{BaseURL: srv.URL, Mobile: true, All: true, RouteSpecs: []manifest.Route{{Name: "sr", Path: "/clip-sr"}, {Name: "real", Path: "/clip-real"}}})
+	checked := 0
+	for _, s := range rep.Shots {
+		if s.Spec.Width > narrowWidth {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(s.Spec.Name, "sr"):
+			checked++
+			if s.Audit.ClippedElements != 0 {
+				t.Fatalf("%s: buttons clipped by an ancestor or hidden for screen readers must not count, got %d", s.Spec.Name, s.Audit.ClippedElements)
+			}
+		case strings.HasPrefix(s.Spec.Name, "real"):
+			checked++
+			if s.Audit.ClippedElements != 1 {
+				t.Fatalf("%s: a real button past the right edge must count, got %d", s.Spec.Name, s.Audit.ClippedElements)
+			}
+		}
+	}
+	if checked < 2 {
+		t.Fatalf("expected phone-width shots for both pages, checked %d", checked)
+	}
+}
+
+func TestDarkWhiteLeakModesThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	srv := falsePosServer()
+	defer srv.Close()
+	route := []manifest.Route{{Name: "w", Path: "/white-dark"}}
+	leaks := func(rep *Report) int {
+		n := 0
+		for _, s := range rep.Shots {
+			if !s.Spec.Dark {
+				continue
+			}
+			for _, is := range s.Issues {
+				if strings.Contains(is, "white background leak") {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := leaks(runLooksPages(t, Options{BaseURL: srv.URL, Dark: true, RouteSpecs: route})); n == 0 {
+		t.Fatal("with looks off the generic white leak must still be raised")
+	}
+	if n := leaks(runLooksPages(t, Options{BaseURL: srv.URL, Dark: true, RouteSpecs: route, IgnoreSelectors: []string{".mock"}})); n != 0 {
+		t.Fatalf("ignore_selectors must excuse the element, got %d", n)
+	}
+	looks := &manifest.Looks{Checks: []string{"light-box"}, Baseline: filepath.Join(t.TempDir(), "known.json")}
+	if n := leaks(runLooksPages(t, Options{BaseURL: srv.URL, Dark: true, RouteSpecs: route, Looks: looks})); n != 0 {
+		t.Fatalf("with looks light-box on the generic issue must not be raised, got %d", n)
+	}
+}
+
+func TestKeyPatternIgnoresTagsAndCodeThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	srv := falsePosServer()
+	defer srv.Close()
+	rep := runLooksPages(t, Options{
+		BaseURL: srv.URL, RouteSpecs: []manifest.Route{{Name: "keys", Path: "/keys"}},
+		Looks: &manifest.Looks{Locales: []string{"ja"}, LocaleParam: "lang", Baseline: filepath.Join(t.TempDir(), "known.json"), Checks: []string{"keys"}},
+	})
+	var samples []string
+	for _, f := range shotNamed(t, rep, "keys-ja").Looks {
+		if f.Check == "keys" {
+			samples = append(samples, f.Sample)
+		}
+	}
+	got := strings.Join(samples, " ")
+	if !strings.Contains(got, "filament-warp-table::labels.save") || !strings.Contains(got, "messages::foo.bar") {
+		t.Fatalf("real raw keys must count: %v", samples)
+	}
+	if len(samples) != 2 {
+		t.Fatalf("tags written in text and code-ish elements must not count: %v", samples)
+	}
+}
+
+func TestWantSnapshotLimitsWarnShots(t *testing.T) {
+	o := Options{warnSnapshots: &atomic.Int32{}}
+	if !o.wantSnapshot("FAIL") || o.wantSnapshot("PASS") {
+		t.Fatal("FAIL always saves, PASS never")
+	}
+	saved := 0
+	for i := 0; i < 50; i++ {
+		if o.wantSnapshot("WARN") {
+			saved++
+		}
+	}
+	if saved != maxWarnSnapshots {
+		t.Fatalf("saved %d WARN snapshots, want %d", saved, maxWarnSnapshots)
+	}
+	o.Snapshots = true
+	if !o.wantSnapshot("WARN") || !o.wantSnapshot("PASS") {
+		t.Fatal("--snapshots saves every shot")
+	}
+}

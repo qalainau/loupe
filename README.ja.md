@@ -185,7 +185,7 @@ targets:
 looks:
   scope: '[class*="app-"]'   # このセレクターの中だけを数える（既定は body）
   checks: [errors, lang, keys, clipped, offscreen, transparent, covered, cjk-space, text-overlap, light-box]
-  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '[a-z0-9-]+::']
+  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '(?<![A-Za-z0-9_\\@-]|<\/?)[a-z][a-z0-9-]*::[a-z0-9_-]']   # 既定値。文中に書いたタグ（`<x-shop::footer />`）や code・kbd・samp・pre の中の `name::` はキーとみなさない
   locales: [ja, de, fr]        # 既定はマニフェストの locales から先頭を除いたもの
   locale_param: lang           # または locale_url: '{url}?lang={locale}'
   locale_viewport: narrow      # 既定は最も狭いビューポート
@@ -272,11 +272,12 @@ suite.Run()
 - HTTPS の SSL/TLS 証明書有効期限（`--tls-warn-days`、既定 14 日以下で WARN・期限切れで FAIL）
 - ページ TTFB / Load 時間（`--max-ttfb-ms` 超過で WARN）
 - 横スクロールはみ出し（`scrollWidth > clientWidth`）
-- 画像の読み込み失敗（`naturalWidth === 0`）
-- ダークモードでの白抜け・コントラスト異常
-- 画面外に切れたボタン・操作要素
+- 画像の読み込み失敗（アドレスがあり、表示されている `<img>` が読み込み後に画素ゼロのもの。空の `src=""` の置き場所・非表示の画像・まだ要求されていない lazy 画像は数えません）
+- ダークモードでの白抜け（`looks:` が有効で `light-box` チェックが入っているときは、そちらが正で、`looks.scope`・`looks.allow` が効きます。それ以外のときは `ignore_selectors` に一致する要素を除きます）・コントラスト異常
+- 画面外に切れたボタン・操作要素（スクリーンリーダー専用の層など、祖先に切り取られて見えないもの、`.sr-only`・`aria-hidden`・1px の clip で隠したものは数えません）
 - ローディング表示の残留・未翻訳キー（`asaka.*`, `filament.*`, `validation.*`, `auth.*` 等）
 - Light / Dark / Mobile / RTL の並列チェック
+- MHTML スナップショットは、FAIL のショットすべてと、1 回の実行で最初の 20 件の WARN のショットで保存します（WARN が何百件あっても遅くなりません）。すべてのショットで保存するには `--snapshots` を付けます
 
 ## 画像・動画付き完全ガイド
 

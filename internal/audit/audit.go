@@ -56,7 +56,7 @@ type Options struct {
 	ChromeBin        string                            `json:"chrome_bin,omitempty"`
 	ReuseBrowser     bool                              `json:"reuse_browser,omitempty"`
 	Affected         bool                              `json:"affected,omitempty"`
-	Snapshots        bool                              `json:"snapshots,omitempty"`     // always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)
+	Snapshots        bool                              `json:"snapshots,omitempty"`     // always save MHTML DOM snapshots (default: saved on FAIL and on the first 20 WARN shots of a run)
 	Filmstrip        bool                              `json:"filmstrip,omitempty"`     // capture a thumbnail after every interaction step
 	ReadOnly         bool                              `json:"read_only,omitempty"`     // production safety guard: block POST/PUT/PATCH/DELETE during capture
 	SessionCache     bool                              `json:"session_cache,omitempty"` // cache login cookies in .loupe/sessions/ (0600) to skip repeated logins
@@ -72,6 +72,21 @@ type Options struct {
 	KeyScreensOnly      bool            `json:"key_screens_only,omitempty"` // --all: keep dark/mobile/RTL to key screens only
 	RTLExplicit         bool            `json:"-"`               // the user chose rtl (flag or config), so the manifest's rtl_supported must not add it
 	looks               *looksPlan
+	warnSnapshots       *atomic.Int32 // WARN shots that saved a snapshot in this run
+}
+
+// maxWarnSnapshots is how many WARN shots of one run save an MHTML snapshot unless --snapshots is given. FAIL shots always do.
+const maxWarnSnapshots = 20
+
+// wantSnapshot says whether a shot of this status saves an MHTML snapshot.
+func (o Options) wantSnapshot(status string) bool {
+	switch {
+	case o.Snapshots, status == "FAIL":
+		return true
+	case status == "WARN":
+		return o.warnSnapshots == nil || o.warnSnapshots.Add(1) <= maxWarnSnapshots
+	}
+	return false
 }
 
 // PersonaConfig defines an isolated role or SaaS tenant account with its own Chrome BrowserContext.
@@ -361,6 +376,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 	var discoveryVariants []ShotSpec
 	opts.looks = resolveLooks(opts, nil)
+	opts.warnSnapshots = &atomic.Int32{}
 	captureDiscovery := func(spec ShotSpec) (ShotResult, error) {
 		spec.BrowserContextID = runContext
 		variants := viewportSpecs(spec, opts.Viewports)
@@ -1167,14 +1183,40 @@ func waitForLoad(ctx context.Context, cl *cdp.Client, timeout time.Duration) {
 	}
 }
 
-const auditJS = `(() => {
+const auditJS = `((cfg) => {
   const h1El = document.querySelector('h1');
   const text = (document.body && document.body.innerText) ? document.body.innerText.trim() : '';
   const imgs = Array.from(document.querySelectorAll('img'));
-  const brokenImages = imgs.filter(i => i.complete && i.naturalWidth === 0).length;
+  // A broken image has a real address, takes part in the layout and finished loading with no pixels. Placeholders such
+  // as <img src=""> (editor and signature widgets), hidden images and lazy images that were never requested do not count.
+  const docUrl = location.href.split('#')[0];
+  const brokenImages = imgs.filter(i => {
+    if (!i.complete || i.naturalWidth !== 0) return false;
+    const src = (i.getAttribute('src') || '').trim();
+    const srcset = (i.getAttribute('srcset') || '').trim();
+    if (!src && !srcset) return false;
+    const current = i.currentSrc || '';
+    if (!current) return false;
+    if (current.split('#')[0] === docUrl) return false;
+    if (i.getClientRects().length === 0) return false;
+    const st = window.getComputedStyle(i);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = i.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }).length;
 
   const vw = window.innerWidth;
   let clipped = 0;
+  // clip: rect(0 0 0 0) or clip-path: inset(50%) leave 1px or nothing of a box, the usual screen-reader-only trick.
+  const tinyClip = (st) => {
+    const c = st.clip || '';
+    if (/^rect\(/.test(c)) {
+      const nums = (c.match(/-?[\d.]+/g) || []).map(Number);
+      if (nums.length === 4 && nums.every(n => Math.abs(n) <= 1)) return true;
+    }
+    const cp = st.clipPath || '';
+    return /^inset\(\s*(50|100)%/.test(cp);
+  };
   const interactive = document.querySelectorAll('button, a, input, select, textarea');
   for (const el of interactive) {
     const r = el.getBoundingClientRect();
@@ -1182,8 +1224,26 @@ const auditJS = `(() => {
     const style = window.getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
     if (r.right > vw + 4 && r.left < vw) {
+      if (r.width <= 1 || r.height <= 1) continue;
+      if (el.closest('.sr-only, .fi-sr-only, [aria-hidden="true"]')) continue;
       let p = el.parentElement;
       let inScroll = false;
+      let hiddenByAncestor = false;
+      for (let q = el; q; q = q.parentElement) {
+        const qs = q === el ? style : window.getComputedStyle(q);
+        if (tinyClip(qs)) { hiddenByAncestor = true; break; }
+      }
+      if (hiddenByAncestor) continue;
+      // An ancestor that clips its content and does not itself reach past the viewport edge hides the element: it is cut off, not pushed off the screen.
+      while (p && p !== document.body && p !== document.documentElement) {
+        const ps = window.getComputedStyle(p);
+        if (ps.overflowX !== 'visible' || ps.overflowY !== 'visible') {
+          if (p.getBoundingClientRect().right <= vw + 4) { hiddenByAncestor = true; break; }
+        }
+        p = p.parentElement;
+      }
+      if (hiddenByAncestor) continue;
+      p = el.parentElement;
       while (p) {
         const ps = window.getComputedStyle(p);
         if ((ps.overflowX === 'auto' || ps.overflowX === 'scroll') && p.scrollWidth > p.clientWidth) {
@@ -1242,12 +1302,14 @@ const auditJS = `(() => {
   // Detect large white background leaks when dark mode is active
   let darkWhiteLeaks = 0;
   const isDark = document.documentElement.classList.contains('dark');
-  if (isDark) {
+  const ignoreWhite = Array.isArray(cfg.ignoreSelectors) ? cfg.ignoreSelectors : [];
+  if (isDark && !cfg.skipWhiteLeak) {
     const vpArea = window.innerWidth * window.innerHeight;
     const containers = document.querySelectorAll('main div, main section, main article, main form');
     for (const el of containers) {
       const r = el.getBoundingClientRect();
       if (r.width * r.height < vpArea * 0.15) continue;
+      if (ignoreWhite.some(sel => { try { return el.matches(sel) || !!el.closest(sel); } catch (e) { return false; } })) continue;
       const bg = window.getComputedStyle(el).backgroundColor;
       const m = bg && bg.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
       if (m) {
@@ -1316,7 +1378,18 @@ const auditJS = `(() => {
     ttfb_ms: ttfbMs,
     load_ms: loadMs
   });
-})()`
+})`
+
+// auditExpression is the in-page audit with its options applied. When looks is on with its light-box check, that check
+// is the authoritative one for light areas in dark mode (it honors looks.scope and looks.allow), so the generic
+// white-leak count is off; otherwise it skips elements that match ignore_selectors.
+func auditExpression(opts Options) string {
+	cfg, _ := json.Marshal(map[string]any{
+		"skipWhiteLeak":   opts.looks.on("light-box"),
+		"ignoreSelectors": opts.IgnoreSelectors,
+	})
+	return auditJS + "(" + string(cfg) + ")"
+}
 
 func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts Options) (ShotResult, error) {
 	started := time.Now()
@@ -1615,7 +1688,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	}
 
 	evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
-		"expression":    auditJS,
+		"expression":    auditExpression(opts),
 		"returnByValue": true,
 	})
 	if err != nil {
@@ -1663,7 +1736,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	}
 	status, issues = applyTTFBWarning(status, issues, audit.TTFBMs, opts.MaxTTFBMs)
 	var snapPath string
-	if opts.Snapshots || status != "PASS" {
+	if opts.wantSnapshot(status) {
 		snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, spec.Name)
 	}
 	cookiesPath := saveShotCookies(ctx, cl, opts.OutDir, spec.Name, spec.URL)

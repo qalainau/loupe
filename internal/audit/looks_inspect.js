@@ -341,7 +341,7 @@
       }
     }
     if (on('keys')) {
-      const skipSelector = 'code, pre, script, style, noscript, textarea, [class*="source-code"]';
+      const skipSelector = 'code, kbd, samp, pre, script, style, noscript, textarea, [class*="source-code"]';
       const looksLikeFile = /\.(php|js|cjs|mjs|css|json|html|csv|tsv|xlsx?|docx?|pptx?|zip|png|jpe?g|gif|svg|webp|md|txt|pdf|xml|ya?ml|blade|vue|ts)$/i;
       const patterns = [];
       for (const source of params.keyPatterns || []) {
