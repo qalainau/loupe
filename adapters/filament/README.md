@@ -5,7 +5,7 @@ Filament PHP **v5** パネルに **1 行追加するだけ** で、Asaka と同�
 ## インストール
 
 ```bash
-composer require --dev qalainau/loupe-filament:^0.2
+composer require --dev qalainau/loupe-filament:^0.3
 ```
 
 ## 導入（1 行）

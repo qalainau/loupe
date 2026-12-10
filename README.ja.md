@@ -20,7 +20,7 @@ Web アプリや管理画面（Laravel Go / Asaka / Filament / Inertia / React �
 check を --url 付きで実行すると、Chrome で表示可能なテキスト入力を見つけ、隔離されたオフライン再生で入力・一文字削除・再入力と標準の制約を確かめます。入力検証の結果は report.json の shots[].inputs に記録されます。
 
 ```bash
-go install github.com/qalainau/loupe/cmd/loupe@v0.2.0
+go install github.com/qalainau/loupe/cmd/loupe@v0.3.0
 loupe check --url http://localhost:8000/application
 ```
 
@@ -56,7 +56,7 @@ loupe check --config journeys.yaml
 フィールド定義を使うには、ローカル開発環境の Filament v5 アプリにアダプターの 0.2 系 を入れ、PanelProvider に LoupePlugin を登録したうえで、generate にパネル URL と --route を指定します。すでに登録済みでも古いリリースにはフォームメタデータが含まれません。
 
 ```bash
-composer require --dev qalainau/loupe-filament:^0.2
+composer require --dev qalainau/loupe-filament:^0.3
 ```
 
 ```php
@@ -71,7 +71,7 @@ loupe generate --url http://localhost:8000/admin --route products-create --out p
 
 ### フォーム定義から生成するテスト
 
-これらのオプションは `0.2.0` 以降の `main` ブランチにあります。Loupe は任意の manifest v1 にある `field_validation` の `visible_when` / `required_when` / `disabled_when` 条件と `form.paths` のナビゲーション手順を読み込み、`form.unsupported` エントリはコンテキスト、生成される YAML、check レポートにフィールド名と理由を示します。
+これらのオプションは `0.3.0` から使えます。Loupe は任意の manifest v1 にある `field_validation` の `visible_when` / `required_when` / `disabled_when` 条件と `form.paths` のナビゲーション手順を読み込み、`form.unsupported` エントリはコンテキスト、生成される YAML、check レポートにフィールド名と理由を示します。
 
 アクションのキャンセルテストでは、ダイアログが閉じること、入力値の保持、HTTP リクエスト、flash を確認できます（例: `cancel.request` にリクエストマッチャー `{"method":"POST","path":"/orders/preview"}` を指定し、`sends_request:false` と組み合わせる）。オプトインするには `loupe generate --include-action-success` を使います。読み取り専用の `check` では `side_effects` シナリオがスキップとして一覧表示され、Chrome をウォーム状態のままにしてもブラウザストレージは実行ごとに分離されます。
 
@@ -282,7 +282,7 @@ suite.Run()
 
 実測ベンチマーク・実キャプチャ画像・1080p 解説動画つきの完全ガイドは [https://warpui.com/loupe](https://warpui.com/loupe) をご覧ください。
 
-## ワークフロー検査・ミューテーション・最小化（`main` / v0.2.0 以降）
+## ワークフロー検査・ミューテーション・最小化（0.3.0）
 
 同梱デモを起動し、別端末で生成と検査を実行します。
 

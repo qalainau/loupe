@@ -1,6 +1,6 @@
 Gem::Specification.new do |spec|
   spec.name          = "loupe-rails"
-  spec.version       = "0.2.0"
+  spec.version       = "0.3.0"
   spec.authors       = ["Loupe Contributors"]
   spec.summary       = "Zero-config Loupe visual testing manifest adapter for Ruby on Rails"
   spec.homepage      = "https://warpui.com/loupe"

@@ -20,7 +20,7 @@ Single Go binary — no Node.js or Playwright install required. Loupe drives you
 Running check with --url discovers visible text inputs in Chrome, then verifies typing, deleting one character, retyping, and standard constraints in an isolated offline replay. Input verification results are written to shots[].inputs in report.json.
 
 ```bash
-go install github.com/qalainau/loupe/cmd/loupe@v0.2.0
+go install github.com/qalainau/loupe/cmd/loupe@v0.3.0
 loupe check --url http://localhost:8000/application
 ```
 
@@ -56,7 +56,7 @@ For automation, pass an executable path to --ai-command. It receives the context
 To use field definitions, install the adapter's 0.2 release in your local Filament v5 app, register LoupePlugin in your PanelProvider, and pass the panel URL and --route to generate. Earlier releases do not include form metadata even if the plugin is already registered.
 
 ```bash
-composer require --dev qalainau/loupe-filament:^0.2
+composer require --dev qalainau/loupe-filament:^0.3
 ```
 
 ```php
@@ -71,7 +71,7 @@ Running `loupe generate --url http://localhost:8000 --route NAME` reads the mani
 
 ### Declared form workflows
 
-These options are available on the `main` branch after `0.2.0`. Loupe reads optional manifest v1 `field_validation` conditions (`visible_when`, `required_when`, `disabled_when`) and `form.paths` navigation steps, and `form.unsupported` entries name fields and reasons in context, generated YAML, and check reports.
+These options are available since `0.3.0`. Loupe reads optional manifest v1 `field_validation` conditions (`visible_when`, `required_when`, `disabled_when`) and `form.paths` navigation steps, and `form.unsupported` entries name fields and reasons in context, generated YAML, and check reports.
 
 Action cancel tests can check dialog closure, preserved inputs, HTTP requests, and flash (for example, `{"method":"POST","path":"/orders/preview"}` as a request matcher in `cancel.request` paired with `sends_request:false`). Opt in with `loupe generate --include-action-success`; read-only `check` lists `side_effects` scenarios as skipped, and browser storage is isolated for each run even when Chrome stays warm.
 
@@ -241,7 +241,7 @@ When a framework adapter serves `GET {prefix}/_loupe/manifest.json`, Loupe autom
 - Exposed translation keys (`asaka.*`, `filament.*`, `validation.*`, `auth.*`)
 - Light / Dark / Mobile / RTL variants in parallel
 
-## Workflow checks, mutation, and minimization (`main`, post-v0.2.0)
+## Workflow checks, mutation, and minimization (0.3.0)
 
 Start the workflow demo, then generate and run checks from another terminal:
 
