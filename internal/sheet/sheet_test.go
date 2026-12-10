@@ -1,8 +1,10 @@
 package sheet
 
 import (
+	"bytes"
 	"image"
 	"image/color"
+	"math"
 	"path/filepath"
 	"testing"
 )
@@ -59,5 +61,38 @@ func TestCompareImagesInclusiveThreshold(t *testing.T) {
 	cur.SetRGBA(0, 0, color.RGBA{R: 255, A: 255})
 	if !CompareImages("boundary", base, cur, 1).Changed || CompareImages("below", base, cur, 1.01).Changed {
 		t.Fatal("one changed pixel out of 100 must meet 1% but not 1.01%")
+	}
+}
+
+// resizeContain reads RGBA and opaque NRGBA pixels directly; the result must be the same as converting every pixel through At.
+func TestResizeContainFastPathsMatchGenericConversion(t *testing.T) {
+	naive := func(src image.Image, maxW, maxH int) *image.RGBA {
+		sb := src.Bounds()
+		scale := math.Min(float64(maxW)/float64(sb.Dx()), float64(maxH)/float64(sb.Dy()))
+		dw, dh := max(1, int(float64(sb.Dx())*scale)), max(1, int(float64(sb.Dy())*scale))
+		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		for y := 0; y < dh; y++ {
+			sy := min(sb.Min.Y+int(float64(y)/scale), sb.Max.Y-1)
+			for x := 0; x < dw; x++ {
+				sx := min(sb.Min.X+int(float64(x)/scale), sb.Max.X-1)
+				dst.Set(x, y, src.At(sx, sy))
+			}
+		}
+		return dst
+	}
+	rgba := image.NewRGBA(image.Rect(0, 0, 301, 203))
+	nrgbaOpaque := image.NewNRGBA(image.Rect(0, 0, 301, 203))
+	nrgbaMixed := image.NewNRGBA(image.Rect(0, 0, 301, 203))
+	for i := 0; i < len(rgba.Pix); i += 4 {
+		v := byte(i * 7 / 4)
+		copy(rgba.Pix[i:i+4], []byte{v, v + 31, v + 77, 255})
+		copy(nrgbaOpaque.Pix[i:i+4], []byte{v, v + 31, v + 77, 255})
+		copy(nrgbaMixed.Pix[i:i+4], []byte{v, v + 31, v + 77, byte(i / 4 % 256)})
+	}
+	for name, src := range map[string]image.Image{"rgba": rgba, "nrgba opaque": nrgbaOpaque, "nrgba with alpha": nrgbaMixed} {
+		got, want := resizeContain(src, 64, 40), naive(src, 64, 40)
+		if got.Bounds() != want.Bounds() || !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("%s: resizeContain differs from the per-pixel conversion", name)
+		}
 	}
 }

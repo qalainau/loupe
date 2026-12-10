@@ -56,3 +56,28 @@ routes:
 		t.Fatalf("expected 1 route spec with 3 steps, got %+v", opts.RouteSpecs)
 	}
 }
+
+func TestLoadLooksSectionAndViewportMedia(t *testing.T) {
+	cfg, _, err := Load(filepath.Join("..", "..", "testdata", "examples", "looks.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Looks == nil || cfg.Looks.Scope != `[class*="app-"]` || cfg.Looks.LocaleParam != "lang" || len(cfg.Looks.Allow) != 2 || cfg.Looks.Allow[0].Reason == "" {
+		t.Fatalf("looks section not read: %+v", cfg.Looks)
+	}
+	if got := cfg.Viewports[3].Media["prefers-reduced-motion"]; got != "reduce" {
+		t.Fatalf("viewport media: %q", got)
+	}
+	var opts audit.Options
+	cfg.ApplyToOptions(&opts, map[string]bool{})
+	if opts.Looks != cfg.Looks || !opts.All || opts.RTLExplicit {
+		t.Fatalf("%+v", opts)
+	}
+	cfg.ApplyToOptions(&opts, map[string]bool{"rtl": true})
+	if !opts.RTLExplicit {
+		t.Fatal("--rtl must mark rtl as chosen")
+	}
+	if _, err := Validate(filepath.Join("..", "..", "testdata", "examples", "looks.yaml")); err != nil {
+		t.Fatal(err)
+	}
+}

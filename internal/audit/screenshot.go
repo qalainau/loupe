@@ -41,11 +41,11 @@ func writeScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, 
 }
 
 func captureScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, selectors []string) (json.RawMessage, []image.Rectangle, error) {
-	unlock := browser.LockCapture()
-	defer unlock()
+	// Tabs capture in parallel: every page has focus emulation (cdp.DialPage), so it renders and captures without being
+	// the foreground tab, and parallel captures of different pages do not corrupt each other's pixels.
+	defer stage("captureScreenshot")()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	_, _ = cl.Call(ctx, "Page.bringToFront", nil)
 	var rects []image.Rectangle
 	if len(selectors) > 0 {
 		names, _ := json.Marshal(selectors)
@@ -81,9 +81,34 @@ func captureScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client
 		}
 		rects = response.Result.Value
 	}
-	raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
-	if err != nil {
-		return nil, nil, err
+	type captured struct {
+		raw json.RawMessage
+		err error
 	}
-	return raw, rects, nil
+	done := make(chan captured, 1)
+	go func() {
+		raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "optimizeForSpeed": true})
+		done <- captured{raw, err}
+	}()
+	var c captured
+	select {
+	case c = <-done:
+	case <-time.After(captureFrontAfter):
+		// Headless Chrome on Linux sometimes never produces the frame a background tab's capture waits for (about one run
+		// in four of TestModalRoutesOpenOrFailThroughChrome on CI). Bringing the tab to the front, one tab at a time,
+		// lets the pending capture finish.
+		endFront := stage("capture brought to front")
+		unlock := browser.LockFront()
+		_, _ = cl.Call(ctx, "Page.bringToFront", nil)
+		c = <-done
+		unlock()
+		endFront()
+	}
+	if c.err != nil {
+		return nil, nil, c.err
+	}
+	return c.raw, rects, nil
 }
+
+// captureFrontAfter is how long a capture runs in parallel before its tab is brought to the front.
+var captureFrontAfter = 2 * time.Second

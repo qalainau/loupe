@@ -88,7 +88,7 @@ func (j *journeyTabs) open(ctx context.Context, st manifest.Step) (*journeyTab, 
 		return nil, err
 	}
 	j.releases = append(j.releases, func() { j.browser.CloseTab(target.ID) })
-	cl, err := cdp.Dial(target.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(target.WebSocketDebuggerURL)
 	if err != nil {
 		return nil, err
 	}

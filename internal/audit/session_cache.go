@@ -96,7 +96,7 @@ func loadCachedSession(ctx context.Context, browser *cdp.Browser, browserContext
 		return false
 	}
 	defer browser.CloseTab(tab.ID)
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return false
 	}
@@ -136,7 +136,7 @@ func sessionStillValid(ctx context.Context, browser *cdp.Browser, browserContext
 		return false
 	}
 	defer browser.CloseTab(tab.ID)
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return false
 	}
@@ -176,7 +176,7 @@ func copyLoginCookies(ctx context.Context, b *cdp.Browser, from, to, baseURL str
 		return err
 	}
 	defer b.CloseTab(src.ID)
-	client, err := cdp.Dial(src.WebSocketDebuggerURL)
+	client, err := cdp.DialPage(src.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func copyLoginCookies(ctx context.Context, b *cdp.Browser, from, to, baseURL str
 		return err
 	}
 	defer b.CloseTab(dst.ID)
-	dest, err := cdp.Dial(dst.WebSocketDebuggerURL)
+	dest, err := cdp.DialPage(dst.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}

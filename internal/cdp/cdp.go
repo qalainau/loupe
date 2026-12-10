@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,18 +22,24 @@ import (
 
 // Browser manages a headless Chrome/Chromium instance speaking CDP.
 type Browser struct {
-	cmd       *exec.Cmd
-	port      int
-	userDir   string
-	reused    bool
-	captureMu sync.Mutex
+	frontMu sync.Mutex
+	cmd     *exec.Cmd
+	port    int
+	userDir string
+	reused  bool
 }
 
 type daemonState struct {
 	Port    int    `json:"port"`
 	PID     int    `json:"pid"`
 	UserDir string `json:"user_dir"`
+	Flags   int    `json:"flags"`
 }
+
+// daemonFlags is bumped whenever the warm daemon's launch flags change, so a
+// daemon started by an older Loupe is replaced instead of reused.
+// 2: background timer/renderer throttling disabled.
+const daemonFlags = 2
 
 func daemonStatePath() string {
 	home, err := os.UserHomeDir()
@@ -78,6 +86,10 @@ func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, err
 		"--disable-sync",
 		"--metrics-recording-only",
 		"--hide-scrollbars",
+		// Parallel tabs are all "background" windows; without these Chrome throttles their timers and animation frames.
+		"--disable-background-timer-throttling",
+		"--disable-renderer-backgrounding",
+		"--disable-backgrounding-occluded-windows",
 		"about:blank",
 	)
 	cmd.Stdout = io.Discard
@@ -93,7 +105,7 @@ func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, err
 	}
 	stPath := daemonStatePath()
 	_ = os.MkdirAll(filepath.Dir(stPath), 0o755)
-	raw, _ := json.Marshal(daemonState{Port: port, PID: cmd.Process.Pid, UserDir: userDir})
+	raw, _ := json.Marshal(daemonState{Port: port, PID: cmd.Process.Pid, UserDir: userDir, Flags: daemonFlags})
 	_ = os.WriteFile(stPath, raw, 0o644)
 	return &Browser{cmd: cmd, port: port, userDir: userDir, reused: true}, nil
 }
@@ -131,6 +143,10 @@ func tryConnectDaemon() *Browser {
 	if json.Unmarshal(raw, &st) != nil || st.Port <= 0 {
 		return nil
 	}
+	if st.Flags != daemonFlags {
+		_ = StopDaemon()
+		return nil
+	}
 	client := &http.Client{Timeout: 300 * time.Millisecond}
 	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", st.Port))
 	if err != nil {
@@ -143,8 +159,25 @@ func tryConnectDaemon() *Browser {
 	return &Browser{port: st.Port, userDir: st.UserDir, reused: true}
 }
 
+// StartupTimeout is how long Loupe waits for Chrome's DevTools endpoint after
+// starting it: 10 seconds, or LOUPE_CHROME_STARTUP_TIMEOUT (a Go duration such
+// as "30s", or whole seconds) on slow machines such as CI runners.
+func StartupTimeout() time.Duration {
+	v := strings.TrimSpace(os.Getenv("LOUPE_CHROME_STARTUP_TIMEOUT"))
+	if v == "" {
+		return 10 * time.Second
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return 10 * time.Second
+}
+
 func waitCDPReady(ctx context.Context, port int) error {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(StartupTimeout())
 	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(versionURL)
@@ -163,11 +196,10 @@ func waitCDPReady(ctx context.Context, port int) error {
 	return errors.New("timed out waiting for Chrome DevTools Protocol")
 }
 
-// LockCapture serializes bringToFront + captureScreenshot across parallel tabs
-// to prevent Chromium compositor tiling artifacts in headless mode.
-func (b *Browser) LockCapture() func() {
-	b.captureMu.Lock()
-	return b.captureMu.Unlock
+// LockFront serializes Page.bringToFront: a capture that brings its tab to the front keeps it there until it is done.
+func (b *Browser) LockFront() func() {
+	b.frontMu.Lock()
+	return b.frontMu.Unlock
 }
 
 // Target represents a single browser tab exposed by CDP.
@@ -253,6 +285,10 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 		"--disable-sync",
 		"--metrics-recording-only",
 		"--hide-scrollbars",
+		// Parallel tabs are all "background" windows; without these Chrome throttles their timers and animation frames.
+		"--disable-background-timer-throttling",
+		"--disable-renderer-backgrounding",
+		"--disable-backgrounding-occluded-windows",
 		"about:blank",
 	)
 	cmd.Stdout = io.Discard
@@ -262,7 +298,7 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 		return nil, err
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(StartupTimeout())
 	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(versionURL)
@@ -428,6 +464,21 @@ type Client struct {
 }
 
 // Dial connects to a tab's WebSocketDebuggerURL.
+// DialPage connects to a page target and keeps it rendering while it is not the
+// foreground tab. Headless Chrome throttles background tabs: without focus
+// emulation, every tab but the last one opened stalls until the others finish,
+// so raising concurrency did not shorten a run.
+func DialPage(wsURL string) (*Client, error) {
+	cl, err := Dial(wsURL)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = cl.Call(ctx, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true})
+	return cl, nil
+}
+
 func Dial(wsURL string) (*Client, error) {
 	cfg, err := websocket.NewConfig(wsURL, "http://127.0.0.1/")
 	if err != nil {

@@ -238,6 +238,7 @@ const reportHTMLTemplate = `<!doctype html>
   .b-PASS { background: #d1fae5; color: #065f46; }
   .b-WARN { background: #fef3c7; color: #92400e; }
   .b-FAIL { background: #fee2e2; color: #991b1b; }
+.b-SKIPPED { background: #e5e7eb; color: #374151; }
   .imgs { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
   .imgs.two { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
   .img-box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #0f172a; }
@@ -267,6 +268,7 @@ const reportHTMLTemplate = `<!doctype html>
       <div class="stat"><div class="num c-warn">{{.Report.Summary.Warn}}</div><div class="lbl">WARN</div></div>
       <div class="stat"><div class="num c-fail">{{.Report.Summary.Fail}}</div><div class="lbl">FAIL</div></div>
       {{if .HasBase}}<div class="stat"><div class="num">{{.DiffChanged}}</div><div class="lbl">{{if .IsJA}}差分あり{{else}}Visual Diffs{{end}}</div></div>{{end}}
+      {{with .Report.Summary.Looks}}<div class="stat">Looks<ul>{{range $check, $n := .}}<li>{{$check}} · {{$n.Total}}{{if $n.New}} ({{$n.New}} {{if $.IsJA}}新規{{else}}new{{end}}){{end}}</li>{{end}}</ul></div>{{end}}
       {{if .Added}}<div class="stat">{{if .IsJA}}追加{{else}}Added{{end}}<ul>{{range .Added}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
       {{if .Missing}}<div class="stat">{{if .IsJA}}欠落{{else}}Missing{{end}}<ul>{{range .Missing}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
     </div>

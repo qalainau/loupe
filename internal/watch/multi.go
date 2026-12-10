@@ -89,7 +89,7 @@ func RunSweep(ctx context.Context, targets []Target, concurrency int, runFn Runn
 			} else {
 				res.Report = rep
 				switch {
-				case rep.Summary.Fail > 0:
+				case rep.Summary.Fail > 0 || rep.Incomplete != "":
 					res.Status = "FAIL"
 				case rep.Summary.Warn > 0:
 					res.Status = "WARN"

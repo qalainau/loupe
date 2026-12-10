@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +27,42 @@ func cloneResources(resources map[string]replayResource) map[string]replayResour
 		copy[url] = r
 	}
 	return copy
+}
+
+// replayNotes collects things the replay deliberately did not reproduce, so a caller can report them without failing the check.
+type replayNotes struct {
+	mu      sync.Mutex
+	blocked map[string]int
+}
+
+type replayNotesKey struct{}
+
+func (n *replayNotes) add(s string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.blocked == nil {
+		n.blocked = map[string]int{}
+	}
+	n.blocked[s]++
+}
+
+func (n *replayNotes) detail() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.blocked) == 0 {
+		return ""
+	}
+	var parts []string
+	for k, c := range n.blocked {
+		parts = append(parts, fmt.Sprintf("%s x%d", k, c))
+	}
+	sort.Strings(parts)
+	return "state-changing request(s) made while the page loaded were blocked, not replayed: " + strings.Join(parts, ", ")
+}
+
+func replayNotesFrom(ctx context.Context) *replayNotes {
+	n, _ := ctx.Value(replayNotesKey{}).(*replayNotes)
+	return n
 }
 
 var errInputException = errors.New("application exception while exercising input")
@@ -57,7 +95,7 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 	if err != nil {
 		return err
 	}
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}
@@ -115,6 +153,13 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 						ok = false
 					}
 					if !ok {
+						if notes := replayNotesFrom(ctx); notes != nil && !editing.Load() && p.Request.Method != "GET" && (p.ResourceType == "Fetch" || p.ResourceType == "XHR") {
+							// State-changing requests are never replayed, by design. The page asked for one while it was loading
+							// (wire:init, lazy components, polling); that is not a missing resource, so record it as a note.
+							notes.add(p.Request.Method + " " + p.Request.URL)
+							_, _ = cl.Call(ctx, "Fetch.failRequest", map[string]any{"requestId": p.RequestID, "errorReason": "BlockedByClient"})
+							continue
+						}
 						if !editing.Load() && (p.ResourceType == "Fetch" || p.ResourceType == "XHR" || p.Request.Method != "GET") || p.ResourceType == "Document" || p.ResourceType == "Script" || p.ResourceType == "Stylesheet" {
 							warn("required resource unavailable in offline replay")
 						}

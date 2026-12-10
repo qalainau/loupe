@@ -31,7 +31,7 @@ func TestGenerateHTMLAcceptanceReport(t *testing.T) {
 		BaseURL:         "https://example.com",
 		StartedAt:       "2026-12-07T15:00:00+09:00",
 		TotalDurationMs: 420,
-		Summary:         audit.Summary{Total: 1, Pass: 0, Warn: 1},
+		Summary:         audit.Summary{Total: 1, Pass: 0, Warn: 1, Looks: map[string]audit.LooksTotal{"clipped": {Total: 3, New: 1}}},
 		TLS:             &audit.TLSInfo{Host: "example.com", DaysLeft: 45, ExpiresAt: "2027-01-21T00:00:00Z"},
 		Shots: []audit.ShotResult{
 			{
@@ -67,6 +67,7 @@ func TestGenerateHTMLAcceptanceReport(t *testing.T) {
 		"残 45 日",
 		"TTFB 950ms",
 		"db timeout",
+		"clipped · 3 (1 新規)",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("expected %q in generated HTML", want)

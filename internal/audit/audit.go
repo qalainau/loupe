@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
@@ -46,6 +47,7 @@ type Options struct {
 	RTL              bool                              `json:"rtl"`
 	WaitMs           int                               `json:"wait_ms,omitempty"`
 	TimeoutSec       int                               `json:"timeout_sec,omitempty"`
+	TimeoutExplicit  bool                              `json:"-"` // --timeout or timeout_sec was given; otherwise the default grows with the planned work
 	LoginURL         string                            `json:"login_url,omitempty"`
 	Email            string                            `json:"email,omitempty"`
 	Password         string                            `json:"password,omitempty"`
@@ -63,6 +65,13 @@ type Options struct {
 	ConfigPath       string                            `json:"-"`
 	TLSWarnDays      int                               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
 	MaxTTFBMs        int                               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
+
+	Looks               *manifest.Looks `json:"looks,omitempty"` // looks: section of loupe.yaml (overrides the manifest's looks defaults)
+	LooksOverride       *bool           `json:"-"`               // --looks / --looks=false
+	UpdateLooksBaseline bool            `json:"-"`               // --update-looks-baseline
+	KeyScreensOnly      bool            `json:"key_screens_only,omitempty"` // --all: keep dark/mobile/RTL to key screens only
+	RTLExplicit         bool            `json:"-"`               // the user chose rtl (flag or config), so the manifest's rtl_supported must not add it
+	looks               *looksPlan
 }
 
 // PersonaConfig defines an isolated role or SaaS tenant account with its own Chrome BrowserContext.
@@ -106,6 +115,11 @@ type ShotSpec struct {
 	Steps            []manifest.Step            `json:"steps,omitempty"`
 	ExtraHeaders     map[string]string          `json:"-"`
 	ExtraCookies     []CookieSpec               `json:"-"`
+	Media            map[string]string          `json:"media,omitempty"`   // emulated media features (viewport media:)
+	Lang             string                     `json:"lang,omitempty"`    // locale of a looks locale variant
+	Variant          string                     `json:"variant,omitempty"` // viewport name this shot belongs to
+	Modal            string                     `json:"modal,omitempty"`   // action name of a looks modal shot (URL opens it through looks.modals.param)
+	skipViewports    bool
 }
 
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
@@ -121,6 +135,7 @@ type DOMAudit struct {
 	ScrollWidth        int      `json:"scroll_width"`
 	ClientWidth        int      `json:"client_width"`
 	HorizontalOverflow bool     `json:"horizontal_overflow"`
+	OverflowCulprits   []string `json:"overflow_culprits,omitempty"`
 	BrokenImages       int      `json:"broken_images"`
 	ClippedElements    int      `json:"clipped_elements"`
 	DarkWhiteLeaks     int      `json:"dark_white_leaks,omitempty"`
@@ -138,7 +153,7 @@ type DOMAudit struct {
 type ShotResult struct {
 	Inputs         *InputCoverage `json:"inputs,omitempty"`
 	Spec           ShotSpec       `json:"spec"`
-	Status         string         `json:"status"` // PASS, WARN, FAIL
+	Status         string         `json:"status"` // PASS, WARN, FAIL, SKIPPED (not run: the overall timeout was reached)
 	Issues         []string       `json:"issues,omitempty"`
 	ConsoleErrors  []string       `json:"console_errors,omitempty"`
 	PageExceptions []string       `json:"page_exceptions,omitempty"`
@@ -151,6 +166,11 @@ type ShotResult struct {
 	ImagePath      string         `json:"image_path"`
 	SnapshotPath   string         `json:"snapshot_path,omitempty"`
 	CookiesPath    string         `json:"cookies_path,omitempty"`
+	Looks          []LooksFinding `json:"looks,omitempty"`
+	looksRan       bool
+	contrastRan    []string   // variant names that ran axe (for the baseline of variants that ran)
+	modalActions   []string   // actions found by looks.modals.discover
+	spa            *spaCount  // counts of this full load for the spa check
 	img            image.Image    `json:"-"`
 }
 
@@ -160,6 +180,10 @@ type Summary struct {
 	Pass  int `json:"pass"`
 	Warn  int `json:"warn"`
 	Fail  int `json:"fail"`
+	// Skipped counts shots that were not run because the overall timeout was reached.
+	Skipped int `json:"skipped,omitempty"`
+	// Looks counts looks findings per check (total, covered by the baseline, new).
+	Looks map[string]LooksTotal `json:"looks,omitempty"`
 }
 
 // Report is the top-level JSON output of `loupe check`.
@@ -180,6 +204,10 @@ type Report struct {
 	OutDir           string                            `json:"out_dir"`
 	ContactSheet     string                            `json:"contact_sheet"`
 	Summary          Summary                           `json:"summary"`
+	LooksNotes       []string                          `json:"looks_notes,omitempty"`
+	// Incomplete says why the run did not cover everything it planned (the overall timeout was reached); it makes the run exit non-zero.
+	Incomplete string `json:"incomplete,omitempty"`
+	TimeoutSec int    `json:"timeout_sec,omitempty"`
 	TLS              *TLSInfo                          `json:"tls,omitempty"`
 	VisualDiff       *DiffReport                       `json:"visual_diff,omitempty"`
 	Shots            []ShotResult                      `json:"shots"`
@@ -226,8 +254,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(opts.TimeoutSec)*time.Second)
+	// The overall timeout is a timer that cancels the run (not a context deadline) so it can be extended once the amount of
+	// planned work is known, and so the run can tell its own timeout from other cancellations.
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var timedOut atomic.Bool
+	deadline := time.AfterFunc(time.Duration(opts.TimeoutSec)*time.Second, func() { timedOut.Store(true); cancel() })
+	defer deadline.Stop()
 
 	proc, err := runner.Start(ctx, opts.Cmd, opts.BaseURL, 25*time.Second)
 	if err != nil {
@@ -327,6 +360,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return kept
 	}
 	var discoveryVariants []ShotSpec
+	opts.looks = resolveLooks(opts, nil)
 	captureDiscovery := func(spec ShotSpec) (ShotResult, error) {
 		spec.BrowserContextID = runContext
 		variants := viewportSpecs(spec, opts.Viewports)
@@ -365,6 +399,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if m != nil {
 			mode = "manifest"
 			framework = m.Framework
+			opts.looks = resolveLooks(opts, m)
 			m.Routes = filterReadOnly(m.Routes)
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
@@ -398,8 +433,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			}
 
 			if opts.All {
-				// Generic --all sweep: discover all same-prefix sidebar links (up to 20 pages)
-				discovered := DiscoverSidebarPages(baseURL, dashRes.Audit.SidebarLinks, 20)
+				// Generic --all sweep: every same-prefix sidebar link. It used to stop at 20 pages without saying so.
+				discovered := DiscoverSidebarPages(baseURL, dashRes.Audit.SidebarLinks, 0)
 				for _, pageURL := range discovered {
 					name := sanitizeName(strings.TrimPrefix(pageURL, baseURL))
 					if name == "" || name == "root" {
@@ -445,9 +480,27 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 	}
 
+	var looksNotes []string
+	if opts.looks != nil {
+		// Routes written path#action are modal shots: the dark variant and the modal locales only.
+		var modalBase []ShotSpec
+		var notes []string
+		specs, modalBase, notes = opts.looks.splitModalRoutes(specs)
+		looksNotes = append(looksNotes, notes...)
+		localeSpecs, notes := opts.looks.localeSpecs(specs, opts.Viewports)
+		specs = append(specs, localeSpecs...)
+		looksNotes = appendUnique(looksNotes, notes...)
+		modalSpecs, notes := opts.looks.modalVariants(modalBase, opts.Viewports)
+		specs = append(specs, modalSpecs...)
+		looksNotes = appendUnique(looksNotes, notes...)
+	}
 	if len(opts.Viewports) > 0 {
 		expanded := discoveryVariants
 		for _, spec := range specs {
+			if spec.skipViewports {
+				expanded = append(expanded, spec)
+				continue
+			}
 			expanded = append(expanded, viewportSpecs(spec, opts.Viewports)...)
 		}
 		specs = expanded
@@ -486,35 +539,149 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		specs[i].BrowserContextID = id
 	}
 
-	if len(specs) > 0 {
-		results := make([]ShotResult, len(specs))
-		groups := groupSpecs(specs)
+	// Locale variants each get their own BrowserContext. Apps often keep the chosen locale in the session, and tabs that
+	// share a cookie jar switch it under each other (an `it` page rendered in pt-BR while another tab loaded ?lang=pt_BR).
+	localeContexts := make(map[string]string)
+	for i := range specs {
+		if specs[i].Lang == "" {
+			continue
+		}
+		base := specs[i].BrowserContextID
+		key := base + "\x00" + specs[i].Lang
+		id := localeContexts[key]
+		if id == "" {
+			id, err = browser.CreateContext(ctx)
+			if err != nil {
+				return nil, err
+			}
+			localeContexts[key] = id
+			defer browser.DisposeContext(context.Background(), id)
+			if opts.Email != "" && opts.Password != "" && base != "" {
+				if err := copyLoginCookies(ctx, browser, base, id, baseURL); err != nil {
+					return nil, fmt.Errorf("initialize locale %q: %w", specs[i].Lang, err)
+				}
+			}
+		}
+		specs[i].BrowserContextID = id
+	}
+
+	// Without an explicit timeout the default grows with the planned work: shots x 3 s / concurrency, at least the default.
+	if !opts.TimeoutExplicit {
+		scaled := scaledTimeout(len(specs), opts.Concurrency)
+		if scaled > opts.TimeoutSec {
+			opts.TimeoutSec = scaled
+			if remaining := time.Duration(scaled)*time.Second - time.Since(started); remaining > 0 && !timedOut.Load() {
+				deadline.Reset(remaining)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "loupe: timeout %d s (%d shots, concurrency %d; --timeout sets it)\n", opts.TimeoutSec, len(specs), opts.Concurrency)
+	}
+
+	// runBatch captures specs in parallel groups. Shots that were not reached before the overall timeout come back as
+	// SKIPPED (not as hundreds of capture errors from a closed browser).
+	notRun := 0
+	runBatch := func(batch []ShotSpec) []ShotResult {
+		results := make([]ShotResult, len(batch))
+		groups := groupSpecs(batch)
+		if canReusePages(opts) {
+			runGroupsReusingPages(ctx, browser, groups, opts, opts.Concurrency,
+				func(r indexedResult) { results[r.idx] = r.res },
+				func(g shotGroup) {
+					for _, it := range g.items {
+						results[it.idx] = ShotResult{Spec: it.spec, Status: "SKIPPED"}
+					}
+				})
+			groups = nil
+		}
 		sem := make(chan struct{}, opts.Concurrency)
 		var wg sync.WaitGroup
 		for _, grp := range groups {
 			wg.Add(1)
 			go func(g shotGroup) {
 				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				acquired := false
+				select {
+				case sem <- struct{}{}:
+					acquired = true
+				case <-ctx.Done():
+				}
+				if acquired {
+					defer func() { <-sem }()
+				}
+				if ctx.Err() != nil {
+					for _, it := range g.items {
+						results[it.idx] = ShotResult{Spec: it.spec, Status: "SKIPPED"}
+					}
+					return
+				}
 				for _, r := range captureGroup(ctx, browser, g, opts) {
 					results[r.idx] = r.res
 				}
 			}(grp)
 		}
 		wg.Wait()
-		shots = append(shots, results...)
+		if timedOut.Load() {
+			for i := range results {
+				if results[i].Status != "SKIPPED" && (onlyCaptureErrors(results[i].Issues) || mentionsCancel(results[i].Issues)) {
+					results[i] = ShotResult{Spec: results[i].Spec, Status: "SKIPPED"}
+				}
+			}
+		}
+		for _, r := range results {
+			if r.Status == "SKIPPED" {
+				notRun++
+			}
+		}
+		return results
+	}
+	if len(specs) > 0 {
+		endBatch := stage("batch wall time")
+		shots = append(shots, runBatch(specs)...)
+		endBatch()
+	}
+	if opts.looks.modalsReady() && opts.looks.cfg.Modals.Discover != "" && !timedOut.Load() {
+		// Modal actions found on the pages (modals.discover) are opened in a second batch.
+		bases := opts.looks.discoveredModalBases(shots, specs)
+		if len(bases) > 0 {
+			extra, notes := opts.looks.modalVariants(bases, opts.Viewports)
+			looksNotes = appendUnique(looksNotes, notes...)
+			shots = append(shots, runBatch(extra)...)
+		}
+	}
+	if opts.looks != nil && !timedOut.Load() {
+		spaShots, notes := opts.looks.runSPA(ctx, browser, opts, shots)
+		shots = append(shots, spaShots...)
+		looksNotes = appendUnique(looksNotes, notes...)
+	}
+	incomplete := ""
+	if timedOut.Load() {
+		incomplete = fmt.Sprintf("not run: --timeout %d s reached (%d shot(s) not run)", opts.TimeoutSec, notRun)
+	}
+
+	var looksTotals map[string]LooksTotal
+	if opts.looks != nil {
+		totals, notes, err := finalizeLooks(opts.looks, shots)
+		if err != nil {
+			return nil, err
+		}
+		looksTotals = totals
+		looksNotes = append(looksNotes, notes...)
 	}
 
 	tiles := make([]sheet.Tile, 0, len(shots))
 	var sum Summary
 	sum.Total = len(shots)
+	if len(looksTotals) > 0 {
+		sum.Looks = looksTotals
+	}
 	for _, s := range shots {
 		switch s.Status {
 		case "PASS":
 			sum.Pass++
 		case "WARN":
 			sum.Warn++
+		case "SKIPPED":
+			sum.Skipped++
 		default:
 			sum.Fail++
 		}
@@ -530,7 +697,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if len(tiles) == 0 {
 		sheetPath = ""
 	}
-	if err := sheet.WriteContactSheet(sheetPath, tiles); err != nil {
+	endSheet := stage("contact sheet (serial)")
+	err = sheet.WriteContactSheet(sheetPath, tiles)
+	endSheet()
+	if err != nil {
 		return nil, fmt.Errorf("contact sheet: %w", err)
 	}
 
@@ -573,12 +743,18 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		OutDir:           opts.OutDir,
 		ContactSheet:     sheetPath,
 		Summary:          sum,
+		LooksNotes:       looksNotes,
+		Incomplete:       incomplete,
+		TimeoutSec:       opts.TimeoutSec,
 		TLS:              tlsInfo,
 		Shots:            shots,
 	}
 
+	endReport := stage("report.json (serial)")
 	raw, _ := json.MarshalIndent(rep, "", "  ")
-	if err := os.WriteFile(filepath.Join(opts.OutDir, "report.json"), raw, 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(opts.OutDir, "report.json"), raw, 0o644)
+	endReport()
+	if err != nil {
 		return nil, err
 	}
 	if saveHashes != nil {
@@ -589,7 +765,53 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if !opts.SkipIngest {
 		ingest.Send(rep, opts.ViewerURL)
 	}
+	printStageTimes()
 	return rep, nil
+}
+
+// scaledTimeout is the overall timeout, in seconds, that planned work needs: 3 s per shot spread over the concurrency.
+func scaledTimeout(shots, concurrency int) int {
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	return (shots*3 + concurrency - 1) / concurrency
+}
+
+// appendUnique appends the notes that are not in the list yet.
+func appendUnique(list []string, add ...string) []string {
+	for _, n := range add {
+		found := false
+		for _, have := range list {
+			found = found || have == n
+		}
+		if !found {
+			list = append(list, n)
+		}
+	}
+	return list
+}
+
+// onlyCaptureErrors says whether a shot's issues are all capture failures (nothing was measured on the page).
+func onlyCaptureErrors(issues []string) bool {
+	if len(issues) == 0 {
+		return false
+	}
+	for _, issue := range issues {
+		if !strings.HasPrefix(issue, "capture error:") && !strings.HasPrefix(issue, "audit error:") && !strings.HasPrefix(issue, "screenshot error:") && !strings.HasPrefix(issue, "capture timing:") {
+			return false
+		}
+	}
+	return true
+}
+
+// mentionsCancel says whether an issue is a failure caused by the run being cancelled (the overall timeout).
+func mentionsCancel(issues []string) bool {
+	for _, issue := range issues {
+		if strings.Contains(issue, "context canceled") || strings.Contains(issue, "context deadline exceeded") {
+			return true
+		}
+	}
+	return false
 }
 
 func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) []ShotSpec {
@@ -677,7 +899,8 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 			specs = append(specs, baseSpec)
 
 			// Add dark / mobile / rtl variants for dashboard & resource index pages (without repeating mutating steps)
-			isKeyScreen := i == 0 || r.Kind == "dashboard" || r.Kind == "resource_index"
+			// --all (and looks) shoot every page in every enabled variant; --key-screens-only restores the narrow rule.
+			isKeyScreen := i == 0 || r.Kind == "dashboard" || r.Kind == "resource_index" || ((opts.All || opts.looks != nil) && !opts.KeyScreensOnly)
 			if isKeyScreen && opts.Dark {
 				d := baseSpec
 				d.Name = baseName + "-dark"
@@ -694,7 +917,8 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 				mob.Steps = nil
 				specs = append(specs, mob)
 			}
-			if isKeyScreen && (opts.RTL || m.RTLSupported) && opts.RTL {
+			// A manifest that declares rtl_supported turns RTL shots on unless the user chose rtl explicitly.
+			if isKeyScreen && (opts.RTL || (m.RTLSupported && !opts.RTLExplicit && len(opts.Viewports) == 0)) {
 				rtl := baseSpec
 				rtl.Name = baseName + "-rtl"
 				rtl.RTL = true
@@ -846,7 +1070,7 @@ func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browse
 	}
 	defer browser.CloseTab(tab.ID)
 
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}
@@ -1078,6 +1302,7 @@ const auditJS = `(() => {
     scroll_width: document.documentElement.scrollWidth,
     client_width: document.documentElement.clientWidth,
     horizontal_overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+    overflow_culprits: ` + overflowCulpritsJS + `,
     broken_images: brokenImages,
     clipped_elements: clipped,
     dark_white_leaks: darkWhiteLeaks,
@@ -1101,7 +1326,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	}
 	defer browser.CloseTab(tab.ID)
 
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return ShotResult{}, err
 	}
@@ -1110,6 +1335,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
+	installInitScripts(ctx, cl, opts.looks, spec.Media)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(spec.ExtraHeaders))
 	for k, v := range opts.Headers {
@@ -1130,12 +1356,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		return ShotResult{}, err
 	}
 
-	scheme := "light"
-	if spec.Dark {
-		scheme = "dark"
-	}
 	_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
-		"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+		"features": emulatedFeatures(spec.Dark, spec.Media),
 	})
 
 	var (
@@ -1143,6 +1365,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		evMu            sync.Mutex
 		consoleErrors   []string
 		pageExceptions  []string
+		windowErrors    []string
 		httpFailures    []string
 		netPending      []pendingNetIssue
 		reqStarted      = make(map[string]reqTrack)
@@ -1205,6 +1428,12 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 						netIntercept.finished(p.RequestID, reason)
 						evMu.Lock()
 						delete(inflight, p.RequestID)
+						evMu.Unlock()
+					}
+				case "Runtime.bindingCalled":
+					if msg := windowErrorFromEvent(ev.Params); msg != "" {
+						evMu.Lock()
+						windowErrors = append(windowErrors, msg)
 						evMu.Unlock()
 					}
 				case "Runtime.consoleAPICalled":
@@ -1330,6 +1559,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		return ShotResult{}, ctx.Err()
 	}
 
+	darkClassMissing := false
+	if opts.looks.needsDarkProbe(spec) {
+		darkClassMissing = probeDarkClass(ctx, cl, opts.looks.cfg.DarkClass)
+	}
 	if spec.Dark {
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression": `document.documentElement.classList.add('dark');`,
@@ -1409,6 +1642,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	evMu.Lock()
 	cErrs := append([]string(nil), consoleErrors...)
 	pExcs := append([]string(nil), pageExceptions...)
+	if opts.looks == nil || opts.looks.on("errors") {
+		cErrs = append(cErrs, newWindowErrors(windowErrors, cErrs, pExcs)...)
+	}
 	hFails := append([]string(nil), httpFailures...)
 	nPend := append([]pendingNetIssue(nil), netPending...)
 	resources := cloneResources(replayResources)
@@ -1449,6 +1685,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		CookiesPath:    cookiesPath,
 		img:            decoded,
 	}
+	if opts.looks != nil {
+		opts.looks.runLooks(ctx, cl, spec, darkClassMissing, &result)
+	}
 	checkInputs(ctx, browser, cl, opts, &result, resources)
 	return result, nil
 }
@@ -1470,7 +1709,7 @@ func waitNetworkIdle(ctx context.Context, inflightCount func() int, quietMs, max
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(25 * time.Millisecond):
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
 }
@@ -1533,7 +1772,8 @@ func DiscoverSidebarPages(baseURL string, links []string, limit int) []string {
 			}
 			p = pu.Path
 		}
-		p = strings.Split(p, "?")[0]
+		// A link to a fragment (#section) is the same page, not another one.
+		p = strings.Split(strings.Split(p, "#")[0], "?")[0]
 		p = strings.TrimRight(p, "/")
 		if !strings.HasPrefix(p, prefix+"/") {
 			continue
@@ -1578,7 +1818,7 @@ func PickFirstResourceSlug(baseURL string, links []string) string {
 			continue
 		}
 		rest := strings.TrimPrefix(p, prefix+"/")
-		rest = strings.Split(rest, "?")[0]
+		rest = strings.Split(strings.Split(rest, "#")[0], "?")[0]
 		rest = strings.Trim(rest, "/")
 		if rest == "" || strings.Contains(rest, "/") || skip[rest] {
 			continue

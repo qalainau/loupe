@@ -13,6 +13,8 @@ type Viewport struct {
 	Dark   bool   `json:"dark,omitempty" yaml:"dark"`
 	Mobile bool   `json:"mobile,omitempty" yaml:"mobile"`
 	RTL    bool   `json:"rtl,omitempty" yaml:"rtl"`
+	// Media lists extra emulated media features (Emulation.setEmulatedMedia), e.g. prefers-reduced-motion: reduce.
+	Media map[string]string `json:"media,omitempty" yaml:"media"`
 }
 
 var viewportName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -48,6 +50,7 @@ func viewportSpecs(spec ShotSpec, views []Viewport) []ShotSpec {
 		variant.Name += "-" + v.Name
 		variant.Width, variant.Height = v.Width, v.Height
 		variant.Dark, variant.Mobile, variant.RTL = v.Dark, v.Mobile, v.RTL
+			variant.Media, variant.Variant = v.Media, v.Name
 		// Keep the existing guarantee that viewport variants do not repeat mutating actions.
 		if i > 0 && !checksOnly {
 			variant.Steps = nil

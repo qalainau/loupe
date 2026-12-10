@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Loupe\Filament;
 
 use Filament\Panel;
-use ReflectionClass;
 use Throwable;
 
 class ManifestBuilder
@@ -82,7 +81,7 @@ class ManifestBuilder
                         'kind' => 'resource_create',
                         'resource' => $slug,
                         ...$validation,
-                        'hash' => substr(hash('sha256', $hash . json_encode($validation)), 0, 16),
+                        'hash' => $this->combineHash($hash, $validation),
                     ];
                 }
 
@@ -107,7 +106,7 @@ class ManifestBuilder
                                 'kind' => 'resource_edit',
                                 'resource' => $slug,
                                 ...$validation,
-                                'hash' => substr(hash('sha256', $hash . json_encode($validation)), 0, 16),
+                                'hash' => $this->combineHash($hash, $validation),
                             ];
                         }
                     }
@@ -134,11 +133,68 @@ class ManifestBuilder
         if ($this->locales !== []) {
             $manifest['locales'] = $this->locales;
         }
+        $manifest['looks'] = $this->looksDefaults();
         if ($this->personas !== []) {
             $manifest['personas'] = $this->personas;
         }
 
         return $manifest;
+    }
+
+    /**
+     * Defaults for Loupe's looks-level checks (loupe.yaml `looks:` overrides them field by field).
+     *
+     * @return array<string, mixed>
+     */
+    protected function looksDefaults(): array
+    {
+        $looks = [
+            // Filament toggles dark mode with the `dark` class on <html>.
+            'dark_class' => 'dark',
+            // Filament's own muted placeholder text in empty table cells; a plugin cannot change its contrast.
+            'contrast' => ['exclude' => ['.fi-ta-placeholder']],
+            // Actions mounted from the URL (?action=name) open in a `.fi-modal-window`.
+            'modals' => ['param' => 'action', 'scope' => '.fi-modal-window'],
+            // Page and section descriptions are explanatory text the cjk-space check also reads.
+            'text_selectors' => 'p, h1, h2, h3, h4, h5, h6, li, .prose, .fi-section-description, .fi-header-subheading',
+        ];
+
+        // A language switch is the only reliable sign that ?lang= selects a locale.
+        if ($this->panel->hasPlugin('language-switch')) {
+            $looks['locale_param'] = 'lang';
+        }
+
+        if (method_exists($this->panel, 'hasSpaMode') && $this->panel->hasSpaMode()) {
+            $looks['spa'] = [
+                'detect' => 'window.Livewire && Livewire.navigate',
+                'navigate' => 'Livewire.navigate({url})',
+            ];
+        }
+
+        // Filament's own CJK translations (and FilePond's labels) are not the plugin's; the cjk-space check skips them.
+        $vendor = $this->vendorTexts();
+        if ($vendor !== []) {
+            $looks['vendor_texts'] = $vendor;
+        }
+
+        return $looks;
+    }
+
+    /**
+     * @return array<string, array<int, string>>
+     */
+    protected function vendorTexts(): array
+    {
+        if (array_intersect($this->locales, VendorTexts::LOCALES) === []) {
+            return [];
+        }
+        try {
+            $vendorDir = function_exists('base_path') ? base_path('vendor') : dirname((string) (new \ReflectionClass(Panel::class))->getFileName(), 4);
+
+            return VendorTexts::collect($vendorDir, $this->locales);
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     protected function firstRecord(string $resourceClass): ?\Illuminate\Database\Eloquent\Model
@@ -153,61 +209,138 @@ class ManifestBuilder
     }
 
     /**
-     * Hash the Resource PHP file plus its page classes so `loupe check --affected`
-     * only re-captures resources whose PHP code actually changed.
+     * Hash everything a resource's pages render from, so `loupe check --affected` re-captures them when it changes:
+     * the resource folder, each page class with its parents and traits, the views they render and the Livewire and
+     * Blade components those views use. Returns '' (always treated as changed) when anything cannot be resolved.
      *
      * @param  array<string, mixed>  $pages
      */
     protected function hashResourceFiles(string $resourceClass, array $pages): string
     {
-        $ctx = hash_init('sha256');
-        $this->feedClassHash($ctx, $resourceClass);
+        $fp = new Fingerprint;
+        $hasher = $this->dependencyHasher();
+        $hasher->addClass($fp, $resourceClass);
+        $hasher->addResourceFolder($fp, $resourceClass);
         foreach ($pages as $pageReg) {
             if (is_object($pageReg) && method_exists($pageReg, 'getPage')) {
-                $this->feedClassHash($ctx, (string) $pageReg->getPage());
+                $hasher->addPageClass($fp, (string) $pageReg->getPage());
             }
         }
 
-        return substr(hash_final($ctx), 0, 16);
+        return $fp->result();
     }
 
     protected function hashClassFiles(string $className): string
     {
-        $ctx = hash_init('sha256');
-        $this->feedClassHash($ctx, $className);
+        $fp = new Fingerprint;
+        $this->dependencyHasher()->addPageClass($fp, $className);
 
-        return substr(hash_final($ctx), 0, 16);
+        return $fp->result();
     }
 
-    protected function feedClassHash(\HashContext $ctx, string $className): void
+    /**
+     * @param  array<string, mixed>  $validation
+     */
+    protected function combineHash(string $hash, array $validation): string
     {
-        try {
-            $ref = new ReflectionClass($className);
-            $file = $ref->getFileName();
-            if (is_string($file) && is_file($file)) {
-                hash_update_file($ctx, $file);
-            }
-        } catch (Throwable) {
-            hash_update($ctx, $className);
-        }
+        // An unresolved base hash stays unresolved, so the route is always re-captured.
+        return $hash === '' ? '' : substr(hash('sha256', $hash . json_encode($validation)), 0, 16);
     }
 
+    protected function dependencyHasher(): DependencyHasher
+    {
+        return new DependencyHasher(
+            function (string $view): ?string {
+                try {
+                    return view()->getFinder()->find($view);
+                } catch (Throwable) {
+                    return null;
+                }
+            },
+            function (string $name): ?string {
+                try {
+                    if (app()->bound('livewire.factory')) {
+                        return app('livewire.factory')->resolveComponentClass($name);
+                    }
+
+                    return app(\Livewire\Mechanisms\ComponentRegistry::class)->getClass($name);
+                } catch (Throwable) {
+                    return null;
+                }
+            },
+        );
+    }
+
+    /**
+     * Inputs that affect every page: compiled assets, every CSS and JS asset registered with Filament's asset
+     * manager (the source file and its published copy under public/), translations, and composer.lock (vendor
+     * package versions). Anything unresolved yields a value that changes on every run.
+     */
     protected function assetsHash(): string
     {
-        $candidates = [
-            public_path('build/manifest.json'),
-            public_path('css/filament/filament/app.css'),
-        ];
-        $ctx = hash_init('sha256');
-        $found = false;
-        foreach ($candidates as $path) {
+        $fp = new Fingerprint;
+        foreach ([public_path('build/manifest.json'), public_path('css/filament/filament/app.css')] as $path) {
             if (is_file($path)) {
-                hash_update_file($ctx, $path);
-                $found = true;
+                $fp->file($path);
             }
         }
+        $fp->file(base_path('composer.lock'));
+        $this->addRegisteredAssets($fp);
+        $this->addTranslations($fp);
 
-        return $found ? substr(hash_final($ctx), 0, 16) : '';
+        return $fp->resolved() ? $fp->result() : 'unresolved-' . bin2hex(random_bytes(6));
+    }
+
+    protected function addRegisteredAssets(Fingerprint $fp): void
+    {
+        try {
+            $manager = app(\Filament\Support\Assets\AssetManager::class);
+            $assets = [
+                ...$manager->getScripts(),
+                ...$manager->getStyles(),
+                ...$manager->getAlpineComponents(),
+            ];
+        } catch (Throwable $e) {
+            $fp->fail('cannot list Filament assets: ' . $e->getMessage());
+
+            return;
+        }
+        foreach ($assets as $asset) {
+            try {
+                $fp->value('asset', (string) $asset->getId() . '@' . (string) $asset->getPackage());
+                if (method_exists($asset, 'isRemote') && $asset->isRemote()) {
+                    $fp->value('remote', (string) $asset->getPath());
+
+                    continue;
+                }
+                $source = method_exists($asset, 'getPath') ? $asset->getPath() : null;
+                if (is_string($source) && $source !== '') {
+                    $fp->file($source);
+                }
+                // The copy the browser actually loads (public/js/<vendor>/<package>/...).
+                $fp->file($asset->getPublicPath());
+            } catch (Throwable $e) {
+                $fp->fail('cannot resolve Filament asset: ' . $e->getMessage());
+            }
+        }
+    }
+
+    protected function addTranslations(Fingerprint $fp): void
+    {
+        $dirs = [lang_path()];
+        try {
+            $loader = app('translator')->getLoader();
+            if (method_exists($loader, 'namespaces')) {
+                $dirs = [...$dirs, ...array_values($loader->namespaces())];
+            }
+        } catch (Throwable $e) {
+            $fp->fail('cannot list translation folders: ' . $e->getMessage());
+        }
+        foreach (array_unique($dirs) as $dir) {
+            if (is_dir($dir)) {
+                $fp->directory($dir);
+            }
+        }
     }
 
     protected function slugToName(string $slug): string

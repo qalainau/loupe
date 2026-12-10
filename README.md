@@ -144,6 +144,52 @@ Check the file locally with `loupe validate --config loupe.yaml`, or call the MC
 
 In watch mode, `fail` and `warn` send notifications on status changes and recovery. The `always` mode sends a notification on every sweep.
 
+## Looks checks (`looks:`)
+
+Looks checks read the settled page in every variant and report problems a screenshot alone does not count: clipped text, buttons pushed off a phone screen, text hidden under another element, transparent popovers, CJK text with stray spaces, canvas text that overlaps, light boxes left in dark mode, an `<html lang>` that did not follow the locale, and untranslated keys. Add a `looks:` section (or let a manifest provide defaults) and run `loupe check --all`; see [`testdata/examples/looks.yaml`](testdata/examples/looks.yaml).
+
+```yaml
+looks:
+  scope: '[class*="app-"]'   # only elements inside this selector count (default: body)
+  checks: [errors, lang, keys, clipped, offscreen, transparent, covered, cjk-space, text-overlap, light-box]
+  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '[a-z0-9-]+::']
+  locales: [ja, de, fr]        # default: the manifest's locales minus the first
+  locale_param: lang           # or locale_url: '{url}?lang={locale}'
+  locale_viewport: narrow      # default: the narrowest viewport
+  desktop_locales: [de, fr]    # also run at the viewport named "desktop"
+  dark_class: dark             # optional: class <html> must carry in dark variants
+  baseline: looks-known.json
+  vendor_texts:                # the framework's own translations; cjk-space ignores a block with exactly this text
+    ja: [':label 作成']        # `:name` placeholders match any text
+  allow:
+    - {page: /reports/print, check: light-box, selector: .app-paper, reason: "paper is white on purpose"}
+  contrast:                    # axe-core color-contrast inside the scope (dark, narrow, desktop; default locale)
+    min: 3                     # only ratios below this count (default 3)
+    exclude: ['.app-placeholder']
+    recolor: {name: amber, vars: {'--primary-600': '#d97706'}}   # second pass at desktop, recorded as desktop-amber
+  modals:                      # routes written /orders#create open /orders?action=create
+    param: action
+    scope: '.app-modal'
+    locales: [ja, de]          # besides the dark variant (default: ja, zh_CN, zh_TW, de among the locales)
+    discover: 'button[data-action]'   # optional: also open the actions named by this attribute (default data-action)
+  spa: {detect: 'typeof window.go === "function"', navigate: 'go({url})'}   # walk the pages in one tab
+viewports:
+  - {name: reduced-motion, width: 1366, height: 900, media: {prefers-reduced-motion: reduce}}   # runs motion
+  - {name: forced, width: 1366, height: 900, media: {forced-colors: active}}                    # runs forced-focus, forced-selected
+```
+
+- Every page runs in every enabled variant (light, dark, mobile, RTL or your named viewports). Each locale runs as its own URL, so locales run in parallel tabs. `--all` now shoots every page in every enabled variant; `--key-screens-only` restores the old rule (dark/mobile/RTL only on the dashboard and resource indexes).
+- Findings are counted per `check|page|lang|width|kind` key. A count above the `baseline` file fails the shot; a lower count only adds a note. Without a baseline file every finding fails. `--update-looks-baseline` rewrites the counts of the variants that ran and keeps the rest. An `allow` entry without a `reason` is ignored.
+- The report adds `looks` findings to each shot and per-check totals to `summary.looks`. Window `error` events (including `ResizeObserver loop`) and unhandled promise rejections are reported with the console errors.
+- A viewport can set `media:` features (for example `prefers-reduced-motion: reduce`); they are emulated before the page loads.
+- `vendor_texts` (`{locale: [strings]}`, joined with the manifest's lists) names text that the framework itself translated and the app cannot change, such as Filament's "Create :label" in Japanese (`:label 作成`, shown as "会議室 作成"). The `cjk-space` check skips a block when its whole text, with tags removed and whitespace collapsed, equals one of the strings of the shot's locale; `:name` placeholders match any text. The Filament adapter fills it from the installed `vendor/filament/*/resources/lang/{ja,zh_CN,zh_TW}` files and from FilePond's labels in `file-upload.js`, keeping only strings where a CJK character touches a space. Without the adapter, print the list with `php adapters/filament/bin/vendor-texts.php --vendor ./vendor --locales ja,zh_CN,zh_TW` and paste it under `looks:`.
+- `contrast` injects the embedded axe-core (MPL-2.0, see `THIRD_PARTY_NOTICES.md`) only when the scope exists on the page and counts the `color-contrast` nodes with a ratio above 0 and below `min`. Locale variants and variants with `media:` are not measured. `recolor` sets the CSS custom properties on `:root`, waits for transitions, and runs a second pass at the `desktop` variant. Instead of the unified baseline you can point `contrast.axe_baseline` at a `{"<variant> <page>": {"color-contrast": n}}` file; contrast keys then carry the variant name (`dark`, `desktop-amber`) in place of the width, and `--update-looks-baseline` writes them to the unified baseline file.
+- `modals`: a route entry `path#actionName` (from `--routes`, a manifest or `routes:`) opens `path?<param>=actionName`, waits for `scope` to be visible and inspects only the modal, in the dark variant and in the modal locales. The key page is `path#actionName`. A modal that never opens fails with `modal action X did not open`. `discover` adds the actions found on each page; they run in a second batch.
+- `spa`: when `detect` is truthy on the first page, one tab walks all pages with `navigate` (`{url}` becomes a JS string) and back to the first. Each arrival must show no new JS errors, no fewer scope elements or canvases than the full load, and no duplicate ids. Otherwise the report notes `spa skipped`.
+- `motion` (10 ms limit, smooth scroll, `element.animate()`), `forced-focus` and `forced-selected` run only on variants whose `media:` has `prefers-reduced-motion: reduce` or `forced-colors: active`. The `finishMotion` helper is not installed on reduced-motion variants.
+- If the overall `--timeout` is reached the shots that were not run are `SKIPPED`, the report says `not run: --timeout N s reached`, and the exit code is non-zero. Without an explicit `--timeout` the default grows to `shots x 3 s / concurrency` (at least 60 s) and is printed. Inspection waits for a complete http(s) document; if it is not ready the shot fails with a `capture timing` issue instead of a looks finding.
+- `--looks` / `--looks=false` turns the checks on or off. A manifest that lists `locales` provides the locale list, and a manifest with `rtl_supported` adds RTL shots unless you pass `--rtl=false`.
+
 ## Go Test Integration (`loupetest`)
 
 ```go

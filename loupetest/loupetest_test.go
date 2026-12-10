@@ -77,8 +77,9 @@ func TestCheckWithAsakaStyleManifest(t *testing.T) {
 	if rep.Mode != "manifest" || rep.Framework != "asaka" {
 		t.Fatalf("expected manifest/asaka mode, got mode=%q framework=%q", rep.Mode, rep.Framework)
 	}
-	if rep.Summary.Total != 6 || rep.Summary.Pass != 6 {
-		t.Fatalf("expected 6/6 PASS (2 routes x light/dark/mobile), got %+v", rep.Summary)
+	// The manifest declares rtl_supported, and the options do not say otherwise, so RTL shots are taken too.
+	if rep.Summary.Total != 8 || rep.Summary.Pass != 8 {
+		t.Fatalf("expected 8/8 PASS (2 routes x light/dark/mobile/rtl), got %+v", rep.Summary)
 	}
 	if rep.Shots[0].ServerTiming == "" {
 		t.Fatalf("expected Server-Timing header to be captured, got empty")

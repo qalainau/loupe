@@ -190,10 +190,10 @@ func workflowInput(ctx context.Context, cl *cdp.Client, st manifest.Step, obs *o
 		if err := readJS(ctx, cl, "performance.timeOrigin", &doc); err != nil {
 			return err
 		}
-		if err := evalStepJS(ctx, cl, `(()=>{window.__loupeSubmitted=false;window.addEventListener('submit',window.__loupeSubmitListener=()=>{window.__loupeSubmitted=true},true);return ''})()`); err != nil {
+		if err := evalStepJS(ctx, cl, `(()=>{window.__loupeSubmitted=false;window.__loupeCompositionEnded=false;window.addEventListener('submit',window.__loupeSubmitListener=()=>{window.__loupeSubmitted=true},true);document.addEventListener('compositionend',window.__loupeCompositionListener=()=>{window.__loupeCompositionEnded=true},true);return ''})()`); err != nil {
 			return err
 		}
-		defer evalStepJS(ctx, cl, `window.removeEventListener('submit',window.__loupeSubmitListener,true);delete window.__loupeSubmitListener; delete window.__loupeSubmitted;''`)
+		defer evalStepJS(ctx, cl, `window.removeEventListener('submit',window.__loupeSubmitListener,true);document.removeEventListener('compositionend',window.__loupeCompositionListener,true);delete window.__loupeSubmitListener; delete window.__loupeSubmitted; delete window.__loupeCompositionListener; delete window.__loupeCompositionEnded;''`)
 		end := len(utf16.Encode([]rune(st.Value)))
 		if _, err := cl.Call(ctx, "Input.imeSetComposition", map[string]any{"text": st.Value, "selectionStart": end, "selectionEnd": end}); err != nil {
 			return err
@@ -203,8 +203,16 @@ func workflowInput(ctx context.Context, cl *cdp.Client, st manifest.Step, obs *o
 		if _, err := cl.Call(ctx, "Input.dispatchKeyEvent", key); err != nil {
 			return err
 		}
-		if _, err := cl.Call(ctx, "Input.insertText", map[string]string{"text": st.Value}); err != nil {
+		// insertText commits the open composition. If Chrome already ended it (a focus change in another tab of the same
+		// browser can commit a composition), the text is in the field and a second insert would type it twice.
+		var ended bool
+		if err := readJS(ctx, cl, "window.__loupeCompositionEnded===true", &ended); err != nil {
 			return err
+		}
+		if !ended {
+			if _, err := cl.Call(ctx, "Input.insertText", map[string]string{"text": st.Value}); err != nil {
+				return err
+			}
 		}
 		key["type"] = "keyUp"
 		if _, err := cl.Call(ctx, "Input.dispatchKeyEvent", key); err != nil {

@@ -13,3 +13,6 @@ jobs:
       - run: go build -o "$RUNNER_TEMP/loupe" ./cmd/loupe
       - run: '"$RUNNER_TEMP/loupe" version'
       - run: go test ./...
+        env:
+          # Chrome on shared runners sometimes needs more than the 10 s default to start.
+          LOUPE_CHROME_STARTUP_TIMEOUT: 30s

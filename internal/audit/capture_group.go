@@ -81,7 +81,7 @@ func groupSpecs(specs []ShotSpec) []shotGroup {
 			})
 			continue
 		}
-		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL
+		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL + "\x00" + mediaKey(sp.Media)
 		if gi, ok := keyToIdx[key]; ok {
 			groups[gi].items = append(groups[gi].items, indexedSpec{idx: i, spec: sp})
 		} else {
@@ -99,8 +99,14 @@ func groupSpecs(specs []ShotSpec) []shotGroup {
 	return groups
 }
 
-// captureGroup loads a URL once in a tab, then switches viewport/dark/RTL in-place for each variant.
+// captureGroup loads a URL once in a new tab, then switches viewport/dark/RTL in-place for each variant.
 func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts Options) []indexedResult {
+	return captureGroupOn(ctx, browser, grp, opts, nil)
+}
+
+// captureGroupOn is captureGroup on a tab from slot: it reuses slot.page when that tab can load this group (same browser
+// context, a different document) and puts the tab back into slot when it is still good. A nil slot opens and closes a tab.
+func captureGroupOn(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts Options, slot *pageSlot) []indexedResult {
 	if len(grp.items) == 1 && len(grp.items[0].spec.Steps) > 0 {
 		res, err := captureShot(ctx, browser, grp.items[0].spec, opts)
 		if err != nil {
@@ -128,21 +134,51 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		return out
 	}
 
-	tab, err := browser.NewTabInContext(grp.browserContextID)
-	if err != nil {
-		return failAll(err)
+	endTab := stage("tab open")
+	var page *pooledPage
+	if slot != nil && slot.page != nil {
+		if slot.keep && slot.page.ctxID == grp.browserContextID && slot.page.docURL != docKey(grp.url) {
+			page = slot.page
+		} else {
+			slot.page.close(browser)
+		}
+		slot.page = nil
 	}
-	defer browser.CloseTab(tab.ID)
-
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
-	if err != nil {
-		return failAll(err)
+	reused := page != nil
+	if !reused {
+		tab, err := browser.NewTabInContext(grp.browserContextID)
+		if err != nil {
+			endTab()
+			return failAll(err)
+		}
+		cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
+		if err != nil {
+			endTab()
+			browser.CloseTab(tab.ID)
+			return failAll(err)
+		}
+		page = &pooledPage{tab: tab, cl: cl, ctxID: grp.browserContextID}
 	}
-	defer cl.Close()
+	endTab()
+	cl := page.cl
+	healthy := false
+	defer func() {
+		if healthy && slot != nil && slot.keep {
+			slot.page = page
+			return
+		}
+		defer stage("tab close")()
+		page.close(browser)
+	}()
 
-	_, _ = cl.Call(ctx, "Page.enable", nil)
-	_, _ = cl.Call(ctx, "Runtime.enable", nil)
-	_, _ = cl.Call(ctx, "Network.enable", nil)
+	if reused {
+		resetPage(ctx, cl, page)
+	} else {
+		_, _ = cl.Call(ctx, "Page.enable", nil)
+		_, _ = cl.Call(ctx, "Runtime.enable", nil)
+		_, _ = cl.Call(ctx, "Network.enable", nil)
+	}
+	page.scripts = installInitScripts(ctx, cl, opts.looks, grp.items[0].spec.Media)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(grp.extraHeaders))
 	for k, v := range opts.Headers {
@@ -169,6 +205,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		evMu           sync.Mutex
 		consoleErrors  []string
 		pageExceptions []string
+		windowErrors   []string
 		httpFailures   []string
 		netPending     []pendingNetIssue
 		reqStarted     = make(map[string]reqTrack)
@@ -184,7 +221,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		return n
 	}
 	stopEv := make(chan struct{})
+	evDone := make(chan struct{})
+	var mainFrame, docLoader string
 	go func() {
+		defer close(evDone)
 		for {
 			select {
 			case <-stopEv:
@@ -201,12 +241,28 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				case "Network.requestWillBeSent":
 					var p struct {
 						RequestID string `json:"requestId"`
+						LoaderID  string `json:"loaderId"`
+						FrameID   string `json:"frameId"`
 						Type      string `json:"type"`
 						Request   struct {
 							Method string `json:"method"`
 						} `json:"request"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						if reused {
+							// The tab still shows the previous page until the new document commits, and that page may keep
+							// requesting (and its requests are cancelled without an event). Only count requests of the new document.
+							if docLoader == "" {
+								if p.Type != "Document" {
+									continue
+								}
+								mainFrame, docLoader = p.FrameID, p.LoaderID
+							} else if p.Type == "Document" && p.FrameID == mainFrame {
+								docLoader = p.LoaderID // the page itself navigated on
+							} else if p.FrameID == mainFrame && p.LoaderID != docLoader {
+								continue
+							}
+						}
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
 							evMu.Lock()
 							inflight[p.RequestID] = struct{}{}
@@ -221,6 +277,12 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
 						evMu.Lock()
 						delete(inflight, p.RequestID)
+						evMu.Unlock()
+					}
+				case "Runtime.bindingCalled":
+					if msg := windowErrorFromEvent(ev.Params); msg != "" {
+						evMu.Lock()
+						windowErrors = append(windowErrors, msg)
 						evMu.Unlock()
 					}
 				case "Runtime.consoleAPICalled":
@@ -277,6 +339,11 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 						isFavicon404 := p.Response.Status == 404 && strings.HasSuffix(p.Response.URL, "/favicon.ico")
 						evMu.Lock()
 						rt, hasRT := reqStarted[p.RequestID]
+						if reused && !hasRT {
+							// A response of the page this tab showed before: not part of this group.
+							evMu.Unlock()
+							continue
+						}
 						if opts.AutoInputs && hasRT && rt.method == "GET" && p.Response.Status >= 200 && p.Response.Status < 300 {
 							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status,p.Response.Headers}
 						}
@@ -326,7 +393,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			}
 		}
 	}()
-	defer close(stopEv)
+	defer func() {
+		close(stopEv)
+		<-evDone
+	}()
 
 	if opts.ReadOnly {
 		if err := netIntercept.enableReadOnly(ctx, cl); err != nil {
@@ -334,22 +404,37 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		}
 	}
 
+	if len(first.Media) > 0 {
+		// Apply the viewport's media features before the page loads, so the page starts in that state.
+		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
+	}
 	loadStarted := time.Now()
+	page.docURL = docKey(grp.url)
+	endNav := stage("navigate+load")
 	if err := navigate(ctx, cl, grp.url); err != nil {
+		endNav()
 		return failAll(err)
 	}
 	select {
 	case <-loadFired:
 	case <-time.After(12 * time.Second):
 	case <-ctx.Done():
+		endNav()
 		return failAll(ctx.Err())
 	}
+	endNav()
 
+	endIdle := stage("network idle")
 	waitNetworkIdle(ctx, inflightCount, 100, 4000)
+	endIdle()
+	endStable := stage("stable (1st)")
 	waitStable(ctx, cl, 40, 2500)
+	endStable()
 	if inflightCount() > 0 {
+		endIdle2 := stage("network idle (retry)")
 		waitNetworkIdle(ctx, inflightCount, 80, 3000)
 		waitStable(ctx, cl, 35, 1000)
+		endIdle2()
 	}
 
 	for i, it := range grp.items {
@@ -368,13 +453,14 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			})
 		}
 
-		scheme := "light"
-		if sp.Dark {
-			scheme = "dark"
-		}
+		endSwitch := stage("variant switch")
 		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
-			"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+			"features": emulatedFeatures(sp.Dark, sp.Media),
 		})
+		darkClassMissing := false
+		if opts.looks.needsDarkProbe(sp) {
+			darkClassMissing = probeDarkClass(ctx, cl, opts.looks.cfg.DarkClass)
+		}
 
 		dir := "ltr"
 		if sp.RTL {
@@ -386,7 +472,12 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			window.scrollTo(0, 0);
 		})()`, sp.Dark, dir)
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": toggleJS})
+		endSwitch()
+		endPrep := stage("modal prepare")
+		modalIssue := opts.looks.prepare(ctx, cl, sp)
+		endPrep()
 
+		endRaf := stage("raf+waitms")
 		// Wait 2 animation frames for CSS theme/viewport repaint
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression":   `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`,
@@ -396,10 +487,13 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			time.Sleep(time.Duration(sp.WaitMs) * time.Millisecond)
 		}
 
+		endRaf()
+		endAudit := stage("auditJS")
 		evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression":    auditJS,
 			"returnByValue": true,
 		})
+		endAudit()
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"audit error: " + err.Error()}}}
 			continue
@@ -414,7 +508,9 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		_ = json.Unmarshal([]byte(evalWrap.Result.Value), &auditData)
 
 		imgPath := filepath.Join(opts.OutDir, sp.Name+".png")
+		endShot := stage("screenshot")
 		decoded, err := writeScreenshot(ctx, browser, cl, imgPath, opts.IgnoreSelectors)
+		endShot()
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"screenshot error: " + err.Error()}}}
 			continue
@@ -423,20 +519,27 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		evMu.Lock()
 		cErrs := append([]string(nil), consoleErrors...)
 		pExcs := append([]string(nil), pageExceptions...)
+		if opts.looks == nil || opts.looks.on("errors") {
+			cErrs = append(cErrs, newWindowErrors(windowErrors, cErrs, pExcs)...)
+		}
 		hFails := append([]string(nil), httpFailures...)
 		nPend := append([]pendingNetIssue(nil), netPending...)
 		resources := cloneResources(replayResources)
 		st := serverTiming
 		evMu.Unlock()
 
+		endMisc := stage("netIssues+snapshot+cookies")
 		netIssues := resolveNetworkIssues(ctx, cl, nPend)
 		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
 		status, issues = applyTTFBWarning(status, issues, auditData.TTFBMs, opts.MaxTTFBMs)
 		var snapPath string
 		if opts.Snapshots || status != "PASS" {
+			endSnap := stage("mhtml snapshot")
 			snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, sp.Name)
+			endSnap()
 		}
 		cookiesPath := saveShotCookies(ctx, cl, opts.OutDir, sp.Name, sp.URL)
+		endMisc()
 		out[i] = indexedResult{
 			idx: it.idx,
 			res: ShotResult{
@@ -456,8 +559,17 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				img:            decoded,
 			},
 		}
+		if modalIssue != "" {
+			out[i].res.Status = "FAIL"
+			out[i].res.Issues = append(out[i].res.Issues, modalIssue)
+		} else if opts.looks != nil {
+			endLooks := stage("looks total")
+			opts.looks.runLooks(ctx, cl, sp, darkClassMissing, &out[i].res)
+			endLooks()
+		}
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
 	}
+	healthy = true
 	return out
 }
 
@@ -530,7 +642,7 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 		if status == "PASS" {
 			status = "WARN"
 		}
-		issues = append(issues, fmt.Sprintf("horizontal overflow (%dpx > %dpx)", audit.ScrollWidth, audit.ClientWidth))
+		issues = append(issues, overflowMessage(audit.ScrollWidth, audit.ClientWidth, audit.OverflowCulprits))
 	}
 	if audit.BrokenImages > 0 {
 		if status == "PASS" {

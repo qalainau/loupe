@@ -9,6 +9,8 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"runtime"
+	"sync"
 )
 
 // Tile represents a single captured image for Contact Sheet composition.
@@ -61,7 +63,7 @@ func WriteContactSheet(path string, tiles []Tile) error {
 	canvas := image.NewRGBA(image.Rect(0, 0, canvasW, canvasH))
 	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{color.RGBA{15, 23, 42, 255}}, image.Point{}, draw.Src)
 
-	for i, t := range tiles {
+	drawTile := func(i int, t Tile) {
 		c := i % cols
 		r := i / cols
 		x0 := outerP + c*(tileW+pad)
@@ -101,9 +103,23 @@ func WriteContactSheet(path string, tiles []Tile) error {
 			draw.Draw(canvas, image.Rect(ox, oy, ox+tb.Dx(), oy+tb.Dy()), thumb, tb.Min, draw.Src)
 		}
 	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.NumCPU())
+	for i, t := range tiles {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			drawTile(i, t)
+		}()
+	}
+	wg.Wait()
 
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, canvas); err != nil {
+	// The sheet is a large, throw-away overview: a faster compression level gives the same pixels in a bigger file.
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, canvas); err != nil {
 		return err
 	}
 	return os.WriteFile(path, buf.Bytes(), 0o644)
@@ -237,17 +253,33 @@ func resizeContain(src image.Image, maxW, maxH int) *image.RGBA {
 	dh := max(1, int(float64(sh)*scale))
 
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	xs := make([]int, dw)
+	for x := range xs {
+		sx := sb.Min.X + int(float64(x)/scale)
+		if sx >= sb.Max.X {
+			sx = sb.Max.X - 1
+		}
+		xs[x] = sx
+	}
+	rgba, isRGBA := src.(*image.RGBA)
+	nrgba, isNRGBA := src.(*image.NRGBA)
 	for y := 0; y < dh; y++ {
 		sy := sb.Min.Y + int(float64(y)/scale)
 		if sy >= sb.Max.Y {
 			sy = sb.Max.Y - 1
 		}
-		for x := 0; x < dw; x++ {
-			sx := sb.Min.X + int(float64(x)/scale)
-			if sx >= sb.Max.X {
-				sx = sb.Max.X - 1
+		drow := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+		for x, sx := range xs {
+			switch {
+			case isRGBA:
+				i := rgba.PixOffset(sx, sy)
+				copy(drow[x*4:x*4+4], rgba.Pix[i:i+4])
+			case isNRGBA && nrgba.Pix[nrgba.PixOffset(sx, sy)+3] == 0xff:
+				i := nrgba.PixOffset(sx, sy) // opaque: premultiplied and straight alpha are the same
+				copy(drow[x*4:x*4+4], nrgba.Pix[i:i+4])
+			default:
+				dst.Set(x, y, src.At(sx, sy))
 			}
-			dst.Set(x, y, src.At(sx, sy))
 		}
 	}
 	return dst
