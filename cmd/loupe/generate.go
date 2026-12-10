@@ -52,6 +52,7 @@ func runGenerate(args []string) error {
 		}
 		cfg.ApplyToOptions(&opts, nil)
 	}
+	authenticated := opts.Email != "" || opts.Password != "" || len(opts.Headers) > 0 || len(opts.Cookies) > 0
 	if *base == "" {
 		*base = opts.BaseURL
 	}
@@ -89,7 +90,7 @@ func runGenerate(args []string) error {
 			if !strings.EqualFold(target.Host, u.Host) || target.Scheme != u.Scheme {
 				return fmt.Errorf("form route outside panel origin")
 			}
-			if r.Form == nil || (r.DiscoverForm && len(r.FieldValidation) == 0) || *auth != "" {
+			if r.Form == nil || (r.DiscoverForm && len(r.FieldValidation) == 0) || authenticated {
 				actual, err := audit.DiscoverForm(ctx, target.String(), opts, *budget, *depth)
 				wantPath := target.RequestURI()
 				if target.Fragment != "" {
@@ -182,6 +183,10 @@ func runGenerate(args []string) error {
 	}
 	// Config.Load expands dollar signs, including those in CSS selectors and sample strings.
 	raw = bytes.ReplaceAll(raw, []byte("$"), []byte("$$"))
+	raw, err = stampRoutes(raw, len(c.Rules))
+	if err != nil {
+		return err
+	}
 	if *out == "-" {
 		_, err = os.Stdout.Write(raw)
 		return err

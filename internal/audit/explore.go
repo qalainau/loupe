@@ -226,7 +226,14 @@ func discoverTransitions(ctx context.Context, b *cdp.Browser, cl *cdp.Client, r 
 				continue
 			}
 			tests[string(signature)] = true
-			graph.Scenarios = append(graph.Scenarios, manifest.Route{Name: fmt.Sprintf("%s-%d", m.Kind, len(graph.Scenarios)+1), Steps: append(append([]manifest.Step{}, path...), checks...)})
+			name := fmt.Sprintf("%s-%d", m.Kind, len(graph.Scenarios)+1)
+			verified := append([]manifest.Step{}, path...)
+			verified[len(verified)-1].Outcome = name
+			for _, st := range checks {
+				st.Outcome = name
+				verified = append(verified, st)
+			}
+			graph.Scenarios = append(graph.Scenarios, manifest.Route{Name: name, Steps: verified})
 		}
 	}
 	return nil

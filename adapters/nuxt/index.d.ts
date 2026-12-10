@@ -32,6 +32,9 @@ export interface LoupeActionOutcome {
 }
 
 export interface LoupeFormContract {
+  retry_saves?: Array<{ edits: Array<{field: string; value: string}>; save: string; request: {method: string; path: string}; error: string; retry: string; saved: string; reopen: string; count: string; before: string }>;
+  concurrent_edits?: Array<{first: {field: string; value: string}; second: {field: string; value: string}; save: string; saved: string; peer?: string; conflict?: string}>;
+  history_checks?: Array<{edits?: Array<{field: string; value: string}>; link: string; detail?: string; scroll?: boolean; scroll_selector?: string; reload?: boolean}>;
   outputs?: string[];
   order_checks?: Array<{ fields: string[]; output: string; values?: Record<string, string>; expected?: string }>;
   search_races?: Array<{ field: string; first: string; latest: string; hold_path: string; latest_path: string; settled?: string; observe_ms?: number; output: string; expected: string }>;

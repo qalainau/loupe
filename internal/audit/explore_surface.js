@@ -61,6 +61,9 @@
   for(const e of document.querySelectorAll('[oncontextmenu],[aria-haspopup=menu],[data-context-menu]')){
     if(visible(e))add('context-menu',step('right_click',css(e)));
   }
+  for(const menu of document.querySelectorAll('[role=menu],dialog[open]')){
+    if(visible(menu))add('escape',step('press','','Escape'));
+  }
   const tracked = new Set(Array.from(groups.values()).flat().map(m=>m.op.selector));
   for(const e of document.querySelectorAll('button,[role=button],input[type=submit]')){
     if(!visible(e) || e.closest('dialog,[role=dialog]') || tracked.has(css(e)))continue;

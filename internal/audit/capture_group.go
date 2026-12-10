@@ -598,7 +598,7 @@ func filterAffectedRoutes(m *manifest.Manifest, cachePath string) ([]manifest.Ro
 		// A route is verified only if every captured variant and persona passed or warned.
 		failed := make(map[string]bool)
 		for _, shot := range shots {
-			name := shot.Spec.manifestRoute
+			name := shot.Spec.RouteName
 			failed[name] = failed[name] || (shot.Status != "PASS" && shot.Status != "WARN")
 			for _, step := range shot.Steps {
 				if step.Skipped != "" {

@@ -20,6 +20,8 @@ type netRule struct {
 
 // networkInterceptor manages CDP Fetch.requestPaused rules (slow / block / read-only) for a single tab.
 type networkInterceptor struct {
+	exactOrigin   string
+	loss          *responseLoss
 	gate          *responseGate
 	watching      bool
 	requestFilter *manifest.RequestMatch
@@ -65,6 +67,7 @@ func (n *networkInterceptor) clear(ctx context.Context, cl *cdp.Client) error {
 	n.mu.Lock()
 	gate := n.gate
 	n.gate = nil
+	n.loss = nil
 	held := ""
 	if gate != nil {
 		held = gate.id
@@ -100,6 +103,15 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 
 	n.mu.Lock()
 	if p.ResponseStatus != 0 {
+		if l := n.loss; l != nil && l.matches(p.ResponseStatus, p.Request.Method, p.Request.URL) {
+			l.matched = true
+			n.mu.Unlock()
+			go func() {
+				_, err := cl.Call(ctx, "Fetch.failRequest", map[string]string{"requestId": p.RequestID, "errorReason": "ConnectionReset"})
+				l.done <- err
+			}()
+			return
+		}
 		gate := n.gate
 		if gate != nil && gate.id == "" && gate.matches(gate.path, p.Request.Method, p.Request.URL) {
 			gate.id = p.RequestID
@@ -166,6 +178,7 @@ func (n *networkInterceptor) startObservation(filter *manifest.RequestMatch) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.watching = true
+	n.exactOrigin = ""
 	n.requestFilter = filter
 	n.observed = make(map[string]int)
 }
@@ -181,7 +194,14 @@ func (n *networkInterceptor) noteRequest(method, rawURL string) {
 		return
 	}
 	f := n.requestFilter
-	if f != nil && ((f.Method != "" && !strings.EqualFold(f.Method, method)) || (f.Path != "" && f.Path != u.EscapedPath())) {
+	path := u.EscapedPath()
+	if n.exactOrigin != "" {
+		if u.Scheme+"://"+u.Host != n.exactOrigin {
+			return
+		}
+		path = u.RequestURI()
+	}
+	if f != nil && ((f.Method != "" && !strings.EqualFold(f.Method, method)) || (f.Path != "" && f.Path != path)) {
 		return
 	}
 	n.observed[method+" "+u.Host+u.EscapedPath()]++

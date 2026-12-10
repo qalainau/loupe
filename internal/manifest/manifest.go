@@ -38,13 +38,16 @@ type Exploration struct {
 	Tried     int               `json:"transitions_tried"`
 }
 type Form struct {
-	OrderChecks []OrderCheck      `json:"order_checks,omitempty"`
-	Outputs     []string          `json:"outputs,omitempty"`
-	SearchRaces []SearchRace      `json:"search_races,omitempty"`
-	Persistence *Persistence      `json:"persistence,omitempty"`
-	TabOrder    []string          `json:"tab_order,omitempty"`
-	Paths       map[string][]Step `json:"paths,omitempty"`
-	Unsupported []Unsupported     `json:"unsupported,omitempty"`
+	RetrySaves      []RetrySave       `json:"retry_saves,omitempty"`
+	ConcurrentEdits []ConcurrentEdit  `json:"concurrent_edits,omitempty"`
+	HistoryChecks   []HistoryCheck    `json:"history_checks,omitempty"`
+	OrderChecks     []OrderCheck      `json:"order_checks,omitempty"`
+	Outputs         []string          `json:"outputs,omitempty"`
+	SearchRaces     []SearchRace      `json:"search_races,omitempty"`
+	Persistence     *Persistence      `json:"persistence,omitempty"`
+	TabOrder        []string          `json:"tab_order,omitempty"`
+	Paths           map[string][]Step `json:"paths,omitempty"`
+	Unsupported     []Unsupported     `json:"unsupported,omitempty"`
 
 	Exploration *Exploration `json:"-"`
 	Wizards     []Wizard     `json:"wizards,omitempty"`
@@ -127,6 +130,9 @@ type Route struct {
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
+	Outcome      string        `yaml:"outcome,omitempty" json:"outcome,omitempty"`
+	Tab          string        `yaml:"tab,omitempty" json:"tab,omitempty"`
+	Identity     string        `yaml:"identity,omitempty" json:"identity,omitempty"`
 	CleanupGuard *CleanupGuard `json:"cleanup_guard,omitempty" yaml:"cleanup_guard,omitempty"`
 	Request      *RequestMatch `json:"request,omitempty" yaml:"request,omitempty"`
 	Position     string        `yaml:"position,omitempty" json:"position,omitempty"`

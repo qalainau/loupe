@@ -273,3 +273,63 @@ loupe minimize --config broken.yaml --route order-input-order-1 --control-url ht
 ```
 
 設定の詳細は [testdata/workflows/server.go](testdata/workflows/server.go) の contract 実例を参照してください。
+
+### 探索ウォーク（`loupe explore`）
+
+2 つのターミナルで正常版と故障版のデモを起動します。
+
+```sh
+go run ./testdata/journeys --listen 127.0.0.1:8423
+```
+
+```sh
+go run ./testdata/journeys --listen 127.0.0.1:8424 --broken
+```
+
+両方の URL を指定して探索を実行します。
+
+```sh
+loupe explore --url http://127.0.0.1:8424/toggles --control-url http://127.0.0.1:8423/toggles --seed 7 --depth 5 --trials 3 --out walks
+```
+
+`loupe explore` は画面上の操作を連続して選び、失敗を保存したときは終了コード `2` で終了します。失敗した項目名は `walks/explore.json` で確認します。代わりに `loupe explore --config` を使うと、書き込みを伴わないシナリオ断片を組み合わせて実行できます。
+
+### ミューテーションカバレッジ（`loupe coverage`）
+
+```sh
+loupe coverage --report .loupe/mutations/baseline/report.json --mutations .loupe/mutations/mutations.json
+```
+
+業務上の影響を自動で推論できない場合は、操作（operations）とアサーション（assertions）に一致する `outcome:` ラベルを付けてください。
+
+### ブラウザ履歴・保存リトライ・同時編集チェック
+
+- `form.history_checks`: ブラウザ履歴チェック。
+- `retry_saves`: 最初の保存成功レスポンスを横取りしてから再試行し、件数を確認します。
+- `concurrent_edits`: 古い状態の 1 件を 2 つのタブで編集します。任意の `open_tab` 識別子にはローカルの `peers` 設定を使います。
+
+後ろ 2 つ（`retry_saves`・`concurrent_edits`）は、使い捨てデータ上で `loupe generate --include-action-success` を使って生成する必要があります。契約の詳細は [testdata/journeys/manifest.json](testdata/journeys/manifest.json) を参照してください。
+
+### 生成スペックの同期（`loupe sync`）
+
+```sh
+loupe generate --url URL --out fresh.yaml
+loupe sync --config loupe.yaml --generated fresh.yaml --out proposal.yaml
+```
+
+CI では `--check` を、以前の生成結果の指定には `--base` を使います。入力には完全なファイルを渡してください。手編集は保持され、競合がある場合は 0 以外の終了コードで終了します。
+
+### 再現ケースのパックと再生（`loupe pack` / `loupe replay`）
+
+```sh
+loupe pack --config minimal.yaml --route NAME --report report.json --expected "..." --fixture seed.json --out issue.json
+```
+
+`loupe pack` は、選択した生のルート・エラー・任意のデータを含むケースをローカルに出力します（自動アップロードは行いません）。共有前にケースの中身を確認し、合成データ（synthetic fixtures）のみを含めてください。
+
+```sh
+loupe replay --case issue.json --url URL
+loupe replay --case issue.json --url URL --expect pass
+```
+
+ローカル実行向けの任意オプション `--prepare EXE --allow-writes` を使うと、標準入力にフィクスチャ JSON、環境変数に `LOUPE_CASE_URL` が渡されます。信頼できるケースと準備スクリプトのみを、使い捨てアプリ上で実行してください。

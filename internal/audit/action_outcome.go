@@ -22,12 +22,26 @@ type actionCheckpoint struct {
 
 func (c *actionCheckpoint) verify(ctx context.Context, cl *cdp.Client, network *networkInterceptor, st manifest.Step) error {
 	switch st.Action {
-	case "mark_requests", "assert_request", "assert_no_request", "assert_request_count":
+	case "mark_retry", "mark_requests", "assert_request", "assert_no_request", "assert_request_count":
 		if network == nil {
 			return fmt.Errorf("network observer unavailable")
 		}
-		if st.Action == "mark_requests" {
+		if st.Action == "mark_requests" || st.Action == "mark_retry" {
+			var origin string
+			if st.Action == "mark_retry" {
+				if st.Request == nil || st.Request.Method == "" || st.Request.Path == "" {
+					return fmt.Errorf("mark_retry requires an exact method and path")
+				}
+				if err := readJS(ctx, cl, "location.origin", &origin); err != nil {
+					return err
+				}
+			}
 			network.startObservation(st.Request)
+			if origin != "" {
+				network.mu.Lock()
+				network.exactOrigin = origin
+				network.mu.Unlock()
+			}
 			if err := observeFor(ctx, 350*time.Millisecond); err != nil {
 				return err
 			}

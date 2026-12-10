@@ -74,8 +74,8 @@ func TestFilterAffectedRoutes(t *testing.T) {
 		t.Fatalf("first run expected 2 routes, got %d", len(r1))
 	}
 	if err := save1([]ShotResult{
-		{Spec: ShotSpec{manifestRoute: "orders-index"}, Status: "PASS"},
-		{Spec: ShotSpec{manifestRoute: "customers-index"}, Status: "WARN"},
+		{Spec: ShotSpec{RouteName: "orders-index"}, Status: "PASS"},
+		{Spec: ShotSpec{RouteName: "customers-index"}, Status: "WARN"},
 	}); err != nil {
 		t.Fatal(err)
 	}

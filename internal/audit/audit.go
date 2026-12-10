@@ -23,44 +23,45 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
-	Fault string `json:"-"`
-	SkipIngest bool `json:"-"`
+	Peers            map[string]PersonaConfig          `json:"-"`
+	Fault            string                            `json:"-"`
+	SkipIngest       bool                              `json:"-"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
-	AutoInputs      bool              `json:"auto_inputs,omitempty"`
-	Viewports []Viewport `json:"viewports,omitempty"`
-	IgnoreSelectors []string `json:"ignore_selectors,omitempty"`
-	Project     string            `json:"project,omitempty"`
-	BaseURL     string            `json:"url"`
-	OutDir      string            `json:"out_dir,omitempty"`
-	Cmd         string            `json:"cmd,omitempty"`
-	ManifestURL string            `json:"manifest_url,omitempty"`
-	Routes      []string          `json:"routes,omitempty"`
-	RouteSpecs  []manifest.Route  `json:"route_specs,omitempty"`
-	Resource    string            `json:"resource,omitempty"`
-	All         bool              `json:"all,omitempty"`
-	Persona     string            `json:"persona,omitempty"`
-	Concurrency int               `json:"concurrency,omitempty"`
-	Dark        bool              `json:"dark"`
-	Mobile      bool              `json:"mobile"`
-	RTL         bool              `json:"rtl"`
-	WaitMs      int               `json:"wait_ms,omitempty"`
-	TimeoutSec  int               `json:"timeout_sec,omitempty"`
-	LoginURL    string            `json:"login_url,omitempty"`
-	Email       string            `json:"email,omitempty"`
-	Password    string            `json:"password,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Cookies     []CookieSpec      `json:"cookies,omitempty"`
-	ChromeBin    string            `json:"chrome_bin,omitempty"`
-	ReuseBrowser bool              `json:"reuse_browser,omitempty"`
-	Affected     bool              `json:"affected,omitempty"`
-	Snapshots    bool              `json:"snapshots,omitempty"`  // always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)
-	Filmstrip    bool              `json:"filmstrip,omitempty"`  // capture a thumbnail after every interaction step
-	ReadOnly     bool              `json:"read_only,omitempty"`  // production safety guard: block POST/PUT/PATCH/DELETE during capture
-	SessionCache bool              `json:"session_cache,omitempty"` // cache login cookies in .loupe/sessions/ (0600) to skip repeated logins
-	Personas     []PersonaConfig   `json:"personas,omitempty"`   // multi-role/multi-tenant isolated BrowserContexts
-	ViewerURL    string            `json:"viewer_url,omitempty"` // optional override for Loupe Pro ingest URL
-	TLSWarnDays  int               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
-	MaxTTFBMs    int               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
+	AutoInputs       bool                              `json:"auto_inputs,omitempty"`
+	Viewports        []Viewport                        `json:"viewports,omitempty"`
+	IgnoreSelectors  []string                          `json:"ignore_selectors,omitempty"`
+	Project          string                            `json:"project,omitempty"`
+	BaseURL          string                            `json:"url"`
+	OutDir           string                            `json:"out_dir,omitempty"`
+	Cmd              string                            `json:"cmd,omitempty"`
+	ManifestURL      string                            `json:"manifest_url,omitempty"`
+	Routes           []string                          `json:"routes,omitempty"`
+	RouteSpecs       []manifest.Route                  `json:"route_specs,omitempty"`
+	Resource         string                            `json:"resource,omitempty"`
+	All              bool                              `json:"all,omitempty"`
+	Persona          string                            `json:"persona,omitempty"`
+	Concurrency      int                               `json:"concurrency,omitempty"`
+	Dark             bool                              `json:"dark"`
+	Mobile           bool                              `json:"mobile"`
+	RTL              bool                              `json:"rtl"`
+	WaitMs           int                               `json:"wait_ms,omitempty"`
+	TimeoutSec       int                               `json:"timeout_sec,omitempty"`
+	LoginURL         string                            `json:"login_url,omitempty"`
+	Email            string                            `json:"email,omitempty"`
+	Password         string                            `json:"password,omitempty"`
+	Headers          map[string]string                 `json:"headers,omitempty"`
+	Cookies          []CookieSpec                      `json:"cookies,omitempty"`
+	ChromeBin        string                            `json:"chrome_bin,omitempty"`
+	ReuseBrowser     bool                              `json:"reuse_browser,omitempty"`
+	Affected         bool                              `json:"affected,omitempty"`
+	Snapshots        bool                              `json:"snapshots,omitempty"`     // always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)
+	Filmstrip        bool                              `json:"filmstrip,omitempty"`     // capture a thumbnail after every interaction step
+	ReadOnly         bool                              `json:"read_only,omitempty"`     // production safety guard: block POST/PUT/PATCH/DELETE during capture
+	SessionCache     bool                              `json:"session_cache,omitempty"` // cache login cookies in .loupe/sessions/ (0600) to skip repeated logins
+	Personas         []PersonaConfig                   `json:"personas,omitempty"`      // multi-role/multi-tenant isolated BrowserContexts
+	ViewerURL        string                            `json:"viewer_url,omitempty"`    // optional override for Loupe Pro ingest URL
+	TLSWarnDays      int                               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
+	MaxTTFBMs        int                               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
 }
 
 // PersonaConfig defines an isolated role or SaaS tenant account with its own Chrome BrowserContext.
@@ -82,27 +83,28 @@ type CookieSpec struct {
 
 // ShotSpec describes a single viewport/theme/persona capture target.
 type ShotSpec struct {
-	fault string
+	tabs             *journeyTabs
+	fault            string
 	ExpectStatus     int                        `json:"expect_status,omitempty"`
 	Unsupported      []manifest.Unsupported     `json:"unsupported,omitempty"`
 	FieldValidation  []manifest.FieldValidation `json:"field_validation,omitempty"`
-	manifestRoute   string
-	Name            string            `json:"name"`
-	URL             string            `json:"url"`
-	Width           int               `json:"width"`
-	Height          int               `json:"height"`
-	Dark            bool              `json:"dark"`
-	RTL             bool              `json:"rtl"`
-	Mobile          bool              `json:"mobile"`
-	WaitMs          int               `json:"wait_ms"`
-	Persona          string            `json:"persona,omitempty"`
-	BrowserContextID string            `json:"-"`
-	ExpectComponent  string            `json:"expect_component,omitempty"`
-	ExpectColumns   []string          `json:"expect_columns,omitempty"`
-	ExpectFields    []string          `json:"expect_fields,omitempty"`
-	Steps           []manifest.Step   `json:"steps,omitempty"`
-	ExtraHeaders    map[string]string `json:"-"`
-	ExtraCookies    []CookieSpec      `json:"-"`
+	RouteName        string                     `json:"route_name,omitempty"`
+	Name             string                     `json:"name"`
+	URL              string                     `json:"url"`
+	Width            int                        `json:"width"`
+	Height           int                        `json:"height"`
+	Dark             bool                       `json:"dark"`
+	RTL              bool                       `json:"rtl"`
+	Mobile           bool                       `json:"mobile"`
+	WaitMs           int                        `json:"wait_ms"`
+	Persona          string                     `json:"persona,omitempty"`
+	BrowserContextID string                     `json:"-"`
+	ExpectComponent  string                     `json:"expect_component,omitempty"`
+	ExpectColumns    []string                   `json:"expect_columns,omitempty"`
+	ExpectFields     []string                   `json:"expect_fields,omitempty"`
+	Steps            []manifest.Step            `json:"steps,omitempty"`
+	ExtraHeaders     map[string]string          `json:"-"`
+	ExtraCookies     []CookieSpec               `json:"-"`
 }
 
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
@@ -142,13 +144,13 @@ type ShotResult struct {
 	HTTPFailures   []string       `json:"http_failures,omitempty"`
 	NetworkIssues  []NetworkEntry `json:"network_issues,omitempty"`
 	ServerTiming   string         `json:"server_timing,omitempty"`
-	Steps          []StepResult `json:"steps,omitempty"`
-	Audit          DOMAudit     `json:"audit"`
-	DurationMs     int64       `json:"duration_ms"`
-	ImagePath      string      `json:"image_path"`
-	SnapshotPath   string      `json:"snapshot_path,omitempty"`
-	CookiesPath    string      `json:"cookies_path,omitempty"`
-	img            image.Image `json:"-"`
+	Steps          []StepResult   `json:"steps,omitempty"`
+	Audit          DOMAudit       `json:"audit"`
+	DurationMs     int64          `json:"duration_ms"`
+	ImagePath      string         `json:"image_path"`
+	SnapshotPath   string         `json:"snapshot_path,omitempty"`
+	CookiesPath    string         `json:"cookies_path,omitempty"`
+	img            image.Image    `json:"-"`
 }
 
 // Summary aggregates pass/warn/fail counts across all shots.
@@ -161,23 +163,24 @@ type Summary struct {
 
 // Report is the top-level JSON output of `loupe check`.
 type Report struct {
+	ReadOnly         bool                              `json:"read_only,omitempty"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	SkippedRoutes    []manifest.Unsupported            `json:"skipped_routes,omitempty"`
-	RunID           string       `json:"run_id"`
-	Project         string       `json:"project,omitempty"`
-	GitBranch       string       `json:"git_branch,omitempty"`
-	GitCommit       string       `json:"git_commit,omitempty"`
-	BaseURL         string       `json:"base_url"`
-	Mode            string       `json:"mode"` // manifest, explicit, auto, config
-	Framework       string       `json:"framework,omitempty"`
-	StartedAt       string       `json:"started_at"`
-	TotalDurationMs int64        `json:"total_duration_ms"`
-	OutDir          string       `json:"out_dir"`
-	ContactSheet    string       `json:"contact_sheet"`
-	Summary         Summary      `json:"summary"`
-	TLS             *TLSInfo     `json:"tls,omitempty"`
-	VisualDiff      *DiffReport  `json:"visual_diff,omitempty"`
-	Shots           []ShotResult `json:"shots"`
+	RunID            string                            `json:"run_id"`
+	Project          string                            `json:"project,omitempty"`
+	GitBranch        string                            `json:"git_branch,omitempty"`
+	GitCommit        string                            `json:"git_commit,omitempty"`
+	BaseURL          string                            `json:"base_url"`
+	Mode             string                            `json:"mode"` // manifest, explicit, auto, config
+	Framework        string                            `json:"framework,omitempty"`
+	StartedAt        string                            `json:"started_at"`
+	TotalDurationMs  int64                             `json:"total_duration_ms"`
+	OutDir           string                            `json:"out_dir"`
+	ContactSheet     string                            `json:"contact_sheet"`
+	Summary          Summary                           `json:"summary"`
+	TLS              *TLSInfo                          `json:"tls,omitempty"`
+	VisualDiff       *DiffReport                       `json:"visual_diff,omitempty"`
+	Shots            []ShotResult                      `json:"shots"`
 }
 
 // DiffReport is the top-level JSON output of `loupe diff`.
@@ -299,10 +302,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 
 	var (
-		mode      = "auto"
-		framework = ""
-		shots     []ShotResult
-		specs     []ShotSpec
+		mode       = "auto"
+		framework  = ""
+		shots      []ShotResult
+		specs      []ShotSpec
 		saveHashes func([]ShotResult) error
 	)
 
@@ -552,22 +555,23 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		project = opts.Project
 	}
 	rep := &Report{
+		ReadOnly:         opts.ReadOnly,
 		SkippedRoutes:    skippedRoutes,
 		UnsupportedPages: opts.UnsupportedPages,
-		RunID:           fmt.Sprintf("%s-%04d", started.Format("20060102-150405"), started.Nanosecond()/100000%10000),
-		Project:         project,
-		GitBranch:       branch,
-		GitCommit:       commit,
-		BaseURL:         baseURL,
-		Mode:            mode,
-		Framework:       framework,
-		StartedAt:       started.Format(time.RFC3339),
-		TotalDurationMs: time.Since(started).Milliseconds(),
-		OutDir:          opts.OutDir,
-		ContactSheet:    sheetPath,
-		Summary:         sum,
-		TLS:             tlsInfo,
-		Shots:           shots,
+		RunID:            fmt.Sprintf("%s-%04d", started.Format("20060102-150405"), started.Nanosecond()/100000%10000),
+		Project:          project,
+		GitBranch:        branch,
+		GitCommit:        commit,
+		BaseURL:          baseURL,
+		Mode:             mode,
+		Framework:        framework,
+		StartedAt:        started.Format(time.RFC3339),
+		TotalDurationMs:  time.Since(started).Milliseconds(),
+		OutDir:           opts.OutDir,
+		ContactSheet:     sheetPath,
+		Summary:          sum,
+		TLS:              tlsInfo,
+		Shots:            shots,
 	}
 
 	raw, _ := json.MarshalIndent(rep, "", "  ")
@@ -652,7 +656,7 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 			baseSpec := ShotSpec{
 				Unsupported:     r.Unsupported,
 				ExpectStatus:    r.ExpectStatus,
-				manifestRoute:   r.Name,
+				RouteName:       r.Name,
 				FieldValidation: r.FieldValidation,
 				Name:            baseName,
 				URL:             fullURL,
@@ -1133,16 +1137,16 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 
 	var (
 		replayResources = make(map[string]replayResource)
-		evMu           sync.Mutex
-		consoleErrors  []string
-		pageExceptions []string
-		httpFailures   []string
-		netPending     []pendingNetIssue
-		reqStarted     = make(map[string]reqTrack)
-		serverTiming   string
-		inflight       = make(map[string]struct{})
-		netIntercept   = &networkInterceptor{}
-		loadFired      = make(chan struct{}, 1)
+		evMu            sync.Mutex
+		consoleErrors   []string
+		pageExceptions  []string
+		httpFailures    []string
+		netPending      []pendingNetIssue
+		reqStarted      = make(map[string]reqTrack)
+		serverTiming    string
+		inflight        = make(map[string]struct{})
+		netIntercept    = &networkInterceptor{}
+		loadFired       = make(chan struct{}, 1)
 	)
 	inflightCount := func() int {
 		evMu.Lock()
@@ -1187,7 +1191,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 				case "Network.loadingFinished", "Network.loadingFailed":
 					var p struct {
 						RequestID string `json:"requestId"`
-						Canceled bool `json:"canceled"`
+						Canceled  bool   `json:"canceled"`
 						ErrorText string `json:"errorText"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
@@ -1255,7 +1259,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 						evMu.Lock()
 						rt, hasRT := reqStarted[p.RequestID]
 						if opts.AutoInputs && hasRT && rt.method == "GET" && p.Response.Status >= 200 && p.Response.Status < 300 {
-							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status,p.Response.Headers}
+							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status, p.Response.Headers}
 						}
 						var durMs int64
 						if hasRT {
@@ -1367,7 +1371,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 			_, err := writeScreenshot(ctx, browser, cl, p, opts.IgnoreSelectors)
 			return p, err
 		}
-			spec.fault = opts.Fault
+		spec.tabs = &journeyTabs{browser: browser, opts: opts, spec: spec, headers: mergedHeaders}
+		defer spec.tabs.close()
+		spec.fault = opts.Fault
 		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
 	}

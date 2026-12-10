@@ -29,15 +29,13 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "mutate", "minimize":
-		var err error
-		if os.Args[1] == "mutate" {
-			err = runMutate(os.Args[2:])
-		} else {
-			err = runMinimize(os.Args[2:])
-		}
-		if err != nil && !errors.Is(err, flag.ErrHelp) {
+	case "mutate", "minimize", "sync", "explore", "coverage", "pack", "replay":
+		commands := map[string]func([]string) error{"mutate": runMutate, "minimize": runMinimize, "sync": runSync, "explore": runExplore, "coverage": runCoverage, "pack": runPack, "replay": runReplayCase}
+		if err := commands[os.Args[1]](os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(os.Stderr, "loupe %s: %v\n", os.Args[1], err)
+			if errors.Is(err, errFound) {
+				os.Exit(2)
+			}
 			os.Exit(1)
 		}
 	case "generate":
@@ -105,6 +103,11 @@ Usage:
 
 Commands:
   generate  Generate interaction scenarios from a manifest or rendered form, optionally with AI
+  explore   Run seeded operation sequences and save failing YAML
+  coverage  Show the runtime evidence for each operation
+  sync      Review generated YAML changes alongside hand edits
+  pack      Package one failed scenario with its expected result and fixture
+  replay    Reproduce a portable case on another app instance
   mutate    Measure which interaction scenarios detect injected browser faults
   minimize  Reduce a failing route to a verified replayable YAML
   validate  Validate configuration before capture

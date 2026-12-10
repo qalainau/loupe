@@ -52,5 +52,12 @@
     const i=focusables.findIndex((e,i)=>plain(e) && plain(focusables[i+1]) && e.form && e.form===focusables[i+1].form);
     if(i>=0)tab_order=focusables.slice(i,i+2).map(selector);
   }
-  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{wizards,actions,order_checks,tab_order,outputs:outputs.map(selector)}};
+  const history_checks=[];
+  for(const a of document.querySelectorAll('a[rel~=bookmark][href],a[data-loupe-detail][href]')){
+    if(history_checks.length>=3)break;
+    if(a.origin===location.origin && a.href!==location.href && !a.download && (!a.target || a.target==='_self') && a.getClientRects().length){
+      history_checks.push({link:selector(a),detail:a.getAttribute('data-loupe-detail')||'',reload:false});
+    }
+  }
+  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{wizards,actions,order_checks,tab_order,history_checks,outputs:outputs.map(selector)}};
 })()

@@ -16,6 +16,7 @@ import (
 
 // File represents loupe.yaml / loupe.json project configuration.
 type File struct {
+	Peers map[string]PersonaEntry `yaml:"peers,omitempty" json:"peers,omitempty"`
 	UnsupportedPages map[string][]manifest.Unsupported `yaml:"unsupported_pages,omitempty" json:"unsupported_pages,omitempty"`
 	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
@@ -193,7 +194,14 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	if f == nil {
 		return
 	}
-	if f.Viewports != nil {
+	if len(f.Peers)>0{
+        opts.Peers=make(map[string]audit.PersonaConfig,len(f.Peers))
+        for name,entry:=range f.Peers {
+            peer:=audit.PersonaConfig{Name:name,Email:entry.Email,Password:entry.Password,LoginURL:entry.LoginURL,Headers:entry.Headers,Anonymous:entry.Anonymous}
+            for _,c:=range entry.Cookies{peer.Cookies=append(peer.Cookies,audit.CookieSpec{Name:c.Name,Value:c.Value})};opts.Peers[name]=peer
+        }
+    }
+    if f.Viewports != nil {
 		opts.Viewports = f.Viewports
 	}
 	if f.IgnoreSelectors != nil {

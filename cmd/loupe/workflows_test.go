@@ -45,32 +45,7 @@ func TestGeneratedWorkflowReplays(t *testing.T) {
 	}
 	t.Setenv("LOUPE_NO_INGEST", "1")
 	temp := t.TempDir()
-	binary := filepath.Join(temp, "fixture")
-	if out, err := exec.Command("go", "build", "-o", binary, "../../testdata/workflows").CombinedOutput(); err != nil {
-		t.Fatalf("build fixture: %v: %s", err, out)
-	}
-	start := func(broken bool) string {
-		args := []string{"--listen", "127.0.0.1:0"}
-		if broken {
-			args = append(args, "--broken")
-		}
-		proc := exec.CommandContext(t.Context(), binary, args...)
-		stdout, err := proc.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		proc.Stderr = os.Stderr
-		if err = proc.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { proc.Process.Kill(); proc.Wait() })
-		s := bufio.NewScanner(stdout)
-		if !s.Scan() {
-			t.Fatal("fixture failed to bind")
-		}
-		return s.Text()
-	}
-	good, bad := start(false), start(true)
+	good, bad := startJourneyFixtures(t, temp, "workflows")
 	file := filepath.Join(temp, "journeys.yaml")
 	if err := runGenerate([]string{"--url", good, "--include-action-success", "--out", file}); err != nil {
 		t.Fatal(err)
@@ -165,4 +140,34 @@ func TestReducedYAMLPreservesReferences(t *testing.T) {
 	if err := writeReduced(src, dest, 0, []int{0}, true); !os.IsExist(err) {
 		t.Fatal("existing replay overwritten", err)
 	}
+}
+
+func startJourneyFixtures(t *testing.T, temp, suite string) (string, string) {
+	t.Helper()
+	binary := filepath.Join(temp, "fixture")
+	if out, err := exec.Command("go", "build", "-o", binary, "../../testdata/"+suite).CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v: %s", err, out)
+	}
+	start := func(broken bool) string {
+		args := []string{"--listen", "127.0.0.1:0"}
+		if broken {
+			args = append(args, "--broken")
+		}
+		proc := exec.CommandContext(t.Context(), binary, args...)
+		stdout, err := proc.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.Stderr = os.Stderr
+		if err = proc.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { proc.Process.Kill(); proc.Wait() })
+		s := bufio.NewScanner(stdout)
+		if !s.Scan() {
+			t.Fatal("fixture failed to bind")
+		}
+		return s.Text()
+	}
+	return start(false), start(true)
 }

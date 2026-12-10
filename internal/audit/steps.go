@@ -64,6 +64,7 @@ func waitStable(ctx context.Context, cl *cdp.Client, quietMs, maxWaitMs int) {
 
 // StepResult records the outcome of a single interaction/assertion step.
 type StepResult struct {
+	Tab          string `json:"tab,omitempty"`
 	FaultApplied bool   `json:"fault_applied,omitempty"`
 	Skipped      string `json:"skipped,omitempty"`
 	Action       string `json:"action"`
@@ -152,11 +153,9 @@ func runSteps(
 ) ([]StepResult, []string) {
 	var results []StepResult
 	var failures []string
-	var checkpoint actionCheckpoint
-	observations := &outputObservations{outputs: map[string]outputSample{}, edited: map[string]bool{}}
-	var cleanup *manifest.Step
-	var edited string
-
+	primary := newJourneyTab(cl, netIntercept, inflightCount, snapFn)
+	tabs := map[string]*journeyTab{"": primary}
+	ordered := []*journeyTab{primary}
 	settle := func() {
 		if inflightCount != nil {
 			waitNetworkIdle(ctx, inflightCount, 80, 3500)
@@ -170,9 +169,18 @@ func runSteps(
 
 	for i, st := range spec.Steps {
 		t0 := time.Now()
-		res := StepResult{Action: st.Action, Target: stepTargetSummary(st), OK: true}
+		res := StepResult{Tab: st.Tab, Action: st.Action, Target: stepTargetSummary(st), OK: true}
 		var err error
-
+		active := tabs[st.Tab]
+		if active == nil {
+			res.OK = false
+			res.Error = "unknown tab: " + st.Tab
+			results = append(results, res)
+			failures = append(failures, res.Error)
+			break
+		}
+		cl, netIntercept, inflightCount, snapFn = active.cl, active.network, active.inflight, active.snap
+		checkpoint, observations := &active.checkpoint, active.observations
 		if spec.fault == "context-click" && st.Action == "right_click" {
 			st.Action = "click"
 			res.FaultApplied = true
@@ -183,11 +191,65 @@ func runSteps(
 			continue
 		}
 		switch st.Action {
+		case "remember_value", "assert_original_value":
+			var current string
+			err = readJS(ctx, cl, fmt.Sprintf("String(document.querySelector(%s).value)", jsStr(st.Selector)), &current)
+			if err == nil {
+				if st.Action == "remember_value" {
+					active.originalValues[st.Selector] = current
+				} else if want, ok := active.originalValues[st.Selector]; !ok || want != current {
+					err = fmt.Errorf("original field value was not preserved")
+				}
+			}
+		case "require_change":
+			var current string
+			err = readJS(ctx, cl, fmt.Sprintf("String(document.querySelector(%s).value)", jsStr(st.Selector)), &current)
+			if err == nil && current == st.Value {
+				err = errWorkflowPrecondition
+			}
+		case "view_link":
+			err = readJS(ctx, cl, fmt.Sprintf(`(()=>{const a=document.querySelector(%s);if(!a?.href || a.origin!==location.origin || (a.target && a.target!=='_self'))throw Error('expected same-tab same-origin link');a.scrollIntoView({block:'nearest'});return a.href})()`, jsStr(st.Selector)), &active.linkLocation)
+		case "remember_location":
+			err = readJS(ctx, cl, "location.href", &active.originLocation)
+		case "assert_location", "assert_link_location":
+			want := active.originLocation
+			if st.Action == "assert_link_location" {
+				want = active.linkLocation
+			}
+			if want == "" {
+				err = fmt.Errorf("missing navigation checkpoint")
+			} else {
+				err = evalStepJS(ctx, cl, fmt.Sprintf("location.href===%s?'':'unexpected browser location'", jsStr(want)))
+			}
+		case "open_tab":
+			if spec.tabs == nil || st.Name == "" || tabs[st.Name] != nil {
+				err = fmt.Errorf("open_tab needs an unused name and a live browser")
+				break
+			}
+			var t *journeyTab
+			t, err = spec.tabs.open(ctx, st)
+			if err == nil {
+				tabs[st.Name] = t
+				ordered = append(ordered, t)
+			}
+		case "history_back", "history_forward", "reload_page":
+			err = historyStep(ctx, cl, st.Action)
+			if err == nil {
+				settle()
+			}
+		case "lose_response", "assert_response_lost":
+			if netIntercept == nil {
+				err = fmt.Errorf("network interception unavailable")
+			} else {
+				err = netIntercept.lossStep(ctx, cl, st)
+			}
+		case "remember_scroll", "assert_scroll":
+			err = active.scrollStep(ctx, st)
 		case "confirm_cleanup":
-			if cleanup == nil {
+			if active.cleanup == nil {
 				err = fmt.Errorf("missing arm_cleanup")
 			} else {
-				cleanup.CleanupGuard = nil
+				active.cleanup.CleanupGuard = nil
 			}
 		case "arm_cleanup":
 			if st.Selector == "" {
@@ -195,7 +257,7 @@ func runSteps(
 				break
 			}
 			copy := st
-			cleanup = &copy
+			active.cleanup = &copy
 		case "revisit":
 			err = revisit(ctx, cl, spec.URL, st.Value)
 			if err == nil {
@@ -212,7 +274,7 @@ func runSteps(
 			if err == nil && st.Action == "release_response" {
 				settle()
 			}
-		case "mark_requests", "assert_request", "assert_no_request", "assert_request_count", "mark_document", "assert_reloaded", "assert_same_document", "remember_form_values", "assert_form_values", "assert_form_changed":
+		case "mark_retry", "mark_requests", "assert_request", "assert_no_request", "assert_request_count", "mark_document", "assert_reloaded", "assert_same_document", "remember_form_values", "assert_form_values", "assert_form_changed":
 			err = checkpoint.verify(ctx, cl, netIntercept, st)
 		case "goto":
 			targetURL := resolveRouteURL(baseURL, st.Value)
@@ -539,11 +601,11 @@ func runSteps(
 			}
 		}
 		if err == nil && (st.Action == "fill" || st.Action == "type") && st.Selector != "" {
-			edited = st.Selector
+			active.edited = st.Selector
 		}
-		if err == nil && spec.fault == "clear-on-click" && st.Action == "click" && edited != "" {
+		if err == nil && spec.fault == "clear-on-click" && st.Action == "click" && active.edited != "" {
 			var applied bool
-			err = readJS(ctx, cl, fmt.Sprintf(`(()=>{const e=document.querySelector(%s); if(!e || !e.value) return false; e.value=''; e.dispatchEvent(new Event('input',{bubbles:true})); return true})()`, jsStr(edited)), &applied)
+			err = readJS(ctx, cl, fmt.Sprintf(`(()=>{const e=document.querySelector(%s); if(!e || !e.value) return false; e.value=''; e.dispatchEvent(new Event('input',{bubbles:true})); return true})()`, jsStr(active.edited)), &applied)
 			res.FaultApplied = applied
 		}
 		res.DurationMs = time.Since(t0).Milliseconds()
@@ -577,8 +639,12 @@ func runSteps(
 			break // Stop flow on first failed step so cascading errors don't obscure root cause
 		}
 	}
-	if cleanup != nil {
-		err := runCleanup(ctx, cl, spec.URL, *cleanup)
+	for _, active := range ordered {
+		cleanup := active.cleanup
+		if cleanup == nil {
+			continue
+		}
+		err := runCleanup(ctx, active.cl, spec.URL, *cleanup)
 		res := StepResult{Action: "cleanup", Target: cleanup.Selector, OK: err == nil}
 		if err != nil {
 			res.Error = err.Error()

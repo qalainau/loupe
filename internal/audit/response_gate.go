@@ -55,9 +55,10 @@ func waitDelivery(ctx context.Context, done chan string, description string) err
 func (n *networkInterceptor) responseStep(ctx context.Context, cl *cdp.Client, st manifest.Step) error {
 	n.mu.Lock()
 	g := n.gate
+	losing := n.loss != nil
 	n.mu.Unlock()
 	if st.Action == "hold_response" {
-		if g != nil || st.Request == nil || !strings.HasPrefix(st.Request.Path, "/") || (st.Value != "" && (!strings.HasPrefix(st.Value, "/") || st.Value == st.Request.Path)) {
+		if g != nil || losing || st.Request == nil || !strings.HasPrefix(st.Request.Path, "/") || (st.Value != "" && (!strings.HasPrefix(st.Value, "/") || st.Value == st.Request.Path)) {
 			return fmt.Errorf("hold_response needs distinct exact request paths and a free gate")
 		}
 		g = &responseGate{path: st.Request.Path, latestPath: st.Value, method: st.Request.Method, ready: make(chan struct{}), oldDone: make(chan string, 1), latestDone: make(chan string, 1)}

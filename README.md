@@ -232,3 +232,63 @@ loupe minimize --config broken.yaml --route order-input-order-1 --control-url ht
 ```
 
 See the contract example in [testdata/workflows/server.go](testdata/workflows/server.go) for config details.
+
+### Explore stateful flows (`loupe explore`)
+
+Start the reference and broken demo apps in two terminals:
+
+```sh
+go run ./testdata/journeys --listen 127.0.0.1:8423
+```
+
+```sh
+go run ./testdata/journeys --listen 127.0.0.1:8424 --broken
+```
+
+Run an exploration walk against both instances:
+
+```sh
+loupe explore --url http://127.0.0.1:8424/toggles --control-url http://127.0.0.1:8423/toggles --seed 7 --depth 5 --trials 3 --out walks
+```
+
+`loupe explore` picks successive visible operations and exits `2` on saved failures; inspect `walks/explore.json` for the failing name. Use `loupe explore --config` instead to compose non-writing scenario fragments.
+
+### Mutation coverage (`loupe coverage`)
+
+```sh
+loupe coverage --report .loupe/mutations/baseline/report.json --mutations .loupe/mutations/mutations.json
+```
+
+When business effects cannot be inferred automatically, add matching `outcome:` labels on operations and assertions.
+
+### Browser history, retry saves, and concurrent edits
+
+- `form.history_checks`: browser history checks.
+- `retry_saves`: intercepts the first successful save response, then retries and checks the count.
+- `concurrent_edits`: edits one stale record in two tabs; optional `open_tab` identity uses local `peers` config.
+
+`retry_saves` and `concurrent_edits` require `loupe generate --include-action-success` on disposable data. See the contract in [testdata/journeys/manifest.json](testdata/journeys/manifest.json).
+
+### Sync generated specs (`loupe sync`)
+
+```sh
+loupe generate --url URL --out fresh.yaml
+loupe sync --config loupe.yaml --generated fresh.yaml --out proposal.yaml
+```
+
+Pass `--check` for CI and `--base` for an older generated output. Provide full inputs; hand edits are kept, and conflicts exit nonzero.
+
+### Pack and replay repro cases (`loupe pack`, `loupe replay`)
+
+```sh
+loupe pack --config minimal.yaml --route NAME --report report.json --expected "..." --fixture seed.json --out issue.json
+```
+
+`loupe pack` exports a local case containing the selected raw route, error, and optional data with no automatic upload. Review the case contents before sharing and include only synthetic fixtures.
+
+```sh
+loupe replay --case issue.json --url URL
+loupe replay --case issue.json --url URL --expect pass
+```
+
+An optional local `--prepare EXE --allow-writes` hook receives the fixture JSON on stdin and `LOUPE_CASE_URL` in the environment. Run only a trusted case and setup on a disposable app.

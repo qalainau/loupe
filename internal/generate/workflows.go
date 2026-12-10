@@ -130,6 +130,7 @@ func workflowScenarios(p *Page, r manifest.Route, f *manifest.Form, paths map[st
 			add(a.Name+"-single-request", []Move{observedMove(p, manifest.Step{Action: "mark_requests", Request: a.SingleRequest}), m, step("assert_request_count", "", "1")})
 		}
 	}
+	generateJourneys(p, f, paths, success, add)
 	if v := f.Persistence; v != nil {
 		if !success {
 			p.skip("persistence", "enable --include-action-success on a test instance")

@@ -43,10 +43,12 @@ func replayConfig(path string) (audit.Options, string, error) {
 }
 
 type mutationResult struct {
-	Fault    string `json:"fault"`
-	Scenario string `json:"scenario"`
-	Status   string `json:"status"`
-	Evidence string `json:"evidence,omitempty"`
+	AppliedSteps []int  `json:"applied_steps,omitempty"`
+	FailedStep   int    `json:"failed_step,omitempty"`
+	Fault        string `json:"fault"`
+	Scenario     string `json:"scenario"`
+	Status       string `json:"status"`
+	Evidence     string `json:"evidence,omitempty"`
 }
 
 func mutationOutcome(base, shot audit.ShotResult) (string, string) {
@@ -127,13 +129,23 @@ func runMutate(args []string) error {
 				continue
 			}
 			status, why := mutationOutcome(b, shots[b.Spec.Name])
-			rows = append(rows, mutationResult{fault, b.Spec.Name, status, why})
+			row := mutationResult{Fault: fault, Scenario: b.Spec.Name, Status: status, Evidence: why}
+			for i, st := range shots[b.Spec.Name].Steps {
+				if st.FaultApplied {
+					row.AppliedSteps = append(row.AppliedSteps, i+1)
+				}
+				if !st.OK && st.Error != "" && row.FailedStep == 0 {
+					row.FailedStep = i + 1
+				}
+			}
+			rows = append(rows, row)
 		}
 	}
 	raw, err := json.MarshalIndent(struct {
-		Cases   []mutationResult       `json:"cases"`
-		Skipped []manifest.Unsupported `json:"skipped_routes,omitempty"`
-	}{rows, base.SkippedRoutes}, "", "  ")
+		BaselineRunID string                 `json:"baseline_run_id"`
+		Cases         []mutationResult       `json:"cases"`
+		Skipped       []manifest.Unsupported `json:"skipped_routes,omitempty"`
+	}{base.RunID, rows, base.SkippedRoutes}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -247,25 +259,11 @@ func runMinimize(args []string) error {
 		}
 		original := opts
 		defer func() { opts = original }()
-		opts.BaseURL = *control
-		if opts.LoginURL != "" {
-			u, e := url.Parse(opts.LoginURL)
-			if e != nil {
-				return false, e
-			}
-			opts.LoginURL = ctrl.ResolveReference(&url.URL{Path: u.Path, RawQuery: u.RawQuery}).String()
+		var err error
+		opts, err = controlOptions(opts, *control, r)
+		if err != nil {
+			return false, err
 		}
-		opts.Personas = slices.Clone(opts.Personas)
-		for i, p := range opts.Personas {
-			if p.LoginURL != "" {
-				u, e := url.Parse(p.LoginURL)
-				if e != nil {
-					return false, e
-				}
-				opts.Personas[i].LoginURL = ctrl.ResolveReference(&url.URL{Path: u.Path, RawQuery: u.RawQuery}).String()
-			}
-		}
-		opts.Cmd = ""
 		rep, err := replay(candidate)
 		if err != nil {
 			return false, err
@@ -306,7 +304,7 @@ func runMinimize(args []string) error {
 	protected := -1
 	for i, st := range r.Steps[:sig.index+1] {
 		switch st.Action {
-		case "arm_cleanup", "confirm_cleanup", "require_visible", "require_new_values":
+		case "arm_cleanup", "confirm_cleanup", "require_visible", "require_new_values", "require_change":
 			protected = i
 		}
 	}
@@ -344,7 +342,7 @@ func navigationPaths(steps []manifest.Step) []string {
 	var paths []string
 	for _, s := range steps {
 		switch s.Action {
-		case "goto", "revisit", "arm_cleanup":
+		case "goto", "revisit", "open_tab", "arm_cleanup":
 			paths = append(paths, s.Value)
 		}
 	}

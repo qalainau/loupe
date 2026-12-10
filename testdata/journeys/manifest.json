@@ -1,0 +1,11 @@
+{
+  "version":"1",
+  "routes":[
+    {"name":"orders","path":"/orders","field_validation":[{"field":"name","selector":"#name","editable":true,"control":"text"}],
+     "form":{"retry_saves":[{"edits":[{"field":"name","value":"Loupe fixture"}],"save":"#create","request":{"method":"POST","path":"/orders"},"error":"#lost","retry":"#again","saved":"#saved","reopen":"/orders","count":"#count","before":"0"}]}},
+    {"name":"edit","path":"/edit","field_validation":[{"field":"amount","selector":"#amount","editable":true,"control":"number"},{"field":"note","selector":"#note","editable":true,"control":"text"}],
+     "form":{"concurrent_edits":[{"first":{"field":"amount","value":"80"},"second":{"field":"note","value":"Revised"},"save":"#save","saved":"#saved"}]}},
+    {"name":"list","path":"/list","field_validation":[{"field":"filter","selector":"#filter","editable":true,"control":"text"}],
+     "form":{"history_checks":[{"link":"#detail","detail":"#item","edits":[{"field":"filter","value":"blue"}],"scroll":true,"reload":true}]}}
+  ]
+}
