@@ -41,10 +41,59 @@ func falsePosServer() *httptest.Server {
 <p>Close with &lt;/x-warp-megamenu::footer&gt; or @warp-megamenu::footer.</p>
 <p><kbd>shop::inline.key</kbd> <samp>shop::sample.key</samp> <code>shop::code.key</code></p>
 <span>filament-warp-table::labels.save</span><div>messages::foo.bar</div></body></html>`)
+		case "/transparent-hidden":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0}.nav{position:fixed;left:0;top:0;width:320px;height:400px;z-index:1}.cover{position:fixed;left:0;top:0;right:0;bottom:0;background:#fff;z-index:10}</style></head><body>`+filler+
+				`<div class="nav" style="transform:translateX(-100%)"><a>Off screen nav</a></div>
+<div class="nav"><a>Covered nav</a></div><div class="cover"><p>Opaque page on top</p></div></body></html>`)
+		case "/transparent-real":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0}</style></head><body>`+filler+
+				`<div style="position:fixed;left:200px;top:20px;width:260px;height:60px"><p style="margin:0">Popover without background</p></div></body></html>`)
+		case "/lightbox-media":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0;background:#111;color:#eee}</style></head><body>`+filler+
+				`<img src="/missing.png" width="200" height="100" style="background:#fff;display:block"><iframe src="about:blank" width="300" height="100" style="background:#fff;display:block"></iframe><div style="background:#fff;width:200px;height:50px">real box</div></body></html>`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+func looksOf(t *testing.T, routes []manifest.Route, checks []string, dark bool) map[string][]LooksFinding {
+	t.Helper()
+	srv := falsePosServer()
+	defer srv.Close()
+	rep := runLooksPages(t, Options{BaseURL: srv.URL, Dark: dark, RouteSpecs: routes, Looks: &manifest.Looks{Checks: checks, Baseline: filepath.Join(t.TempDir(), "known.json")}})
+	out := map[string][]LooksFinding{}
+	for _, s := range rep.Shots {
+		for _, f := range s.Looks {
+			out[s.Spec.Name] = append(out[s.Spec.Name], f)
+		}
+	}
+	return out
+}
+
+func TestTransparentOnlyCountsTextOnScreenThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	got := looksOf(t, []manifest.Route{{Name: "hid", Path: "/transparent-hidden"}, {Name: "real", Path: "/transparent-real"}}, []string{"transparent"}, false)
+	if len(got["hid"]) != 0 {
+		t.Fatalf("off-screen and covered sidebars must not count: %v", got["hid"])
+	}
+	if n := len(got["real"]); n != 1 || got["real"][0].Check != "transparent" {
+		t.Fatalf("a visible transparent popover must count once: %v", got["real"])
+	}
+}
+
+func TestLightBoxIgnoresReplacedElementsThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	got := looksOf(t, []manifest.Route{{Name: "lb", Path: "/lightbox-media"}}, []string{"light-box"}, true)
+	var kinds []string
+	for _, f := range got["lb-dark"] {
+		if f.Check == "light-box" {
+			kinds = append(kinds, f.Kind)
+		}
+	}
+	if len(kinds) != 1 || kinds[0] != "div." {
+		t.Fatalf("only the div is a light box, got %v", kinds)
+	}
 }
 
 func shotNamed(t *testing.T, rep *Report, name string) ShotResult {

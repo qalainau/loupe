@@ -146,7 +146,7 @@ In watch mode, `fail` and `warn` send notifications on status changes and recove
 
 ## Looks checks (`looks:`)
 
-Looks checks read the settled page in every variant and report problems a screenshot alone does not count: clipped text, buttons pushed off a phone screen, text hidden under another element, transparent popovers, CJK text with stray spaces, canvas text that overlaps, light boxes left in dark mode, an `<html lang>` that did not follow the locale, and untranslated keys. Add a `looks:` section (or let a manifest provide defaults) and run `loupe check --all`; see [`testdata/examples/looks.yaml`](testdata/examples/looks.yaml).
+Looks checks read the settled page in every variant and report problems a screenshot alone does not count: clipped text, buttons pushed off a phone screen, text hidden under another element, transparent popovers, CJK text with stray spaces, canvas text that overlaps, light boxes left in dark mode, an `<html lang>` that did not follow the locale, and untranslated keys. `transparent` counts only text that is on screen (inside the viewport, not hidden, not covered by another element), and `light-box` ignores images, frames and canvases. Add a `looks:` section (or let a manifest provide defaults) and run `loupe check --all`; see [`testdata/examples/looks.yaml`](testdata/examples/looks.yaml).
 
 ```yaml
 looks:
