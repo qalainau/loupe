@@ -628,6 +628,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		looksNotes = append(looksNotes, notes...)
 	}
 
+	printStageTimes()
 	tiles := make([]sheet.Tile, 0, len(shots))
 	var sum Summary
 	sum.Total = len(shots)

@@ -41,8 +41,11 @@ func writeScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, 
 }
 
 func captureScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, selectors []string) (json.RawMessage, []image.Rectangle, error) {
+	endWait := stage("capture lock wait")
 	unlock := browser.LockCapture()
+	endWait()
 	defer unlock()
+	defer stage("captureScreenshot (locked)")()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	_, _ = cl.Call(ctx, "Page.bringToFront", nil)

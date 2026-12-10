@@ -196,7 +196,10 @@ func (p *looksPlan) runContrast(ctx context.Context, cl *cdp.Client, spec ShotSp
 	var loaded bool
 	_ = evalValue(ctx, cl, `typeof window.axe !== 'undefined'`, false, 10*time.Second, &loaded)
 	if !loaded {
-		if err := evalValue(ctx, cl, axeJS, false, 30*time.Second, nil); err != nil {
+		endAxe := stage("axe inject")
+		err := evalValue(ctx, cl, axeJS, false, 30*time.Second, nil)
+		endAxe()
+		if err != nil {
 			res.Issues = append(res.Issues, "looks contrast failed: axe-core could not be injected: "+err.Error())
 			return
 		}
@@ -210,7 +213,9 @@ func (p *looksPlan) runContrast(ctx context.Context, cl *cdp.Client, spec ShotSp
 			res.Looks = append(res.Looks, LooksFinding{Check: "contrast", Kind: kind, Sample: sample, Detail: fmt.Sprintf("contrast %.2f:1 < %g, %s", n.Ratio, p.contrastMin(), variant), Variant: variant})
 		}
 	}
+	endPass := stage("contrast pass")
 	nodes, err := p.contrastPass(ctx, cl, spec, nil)
+	endPass()
 	if err != nil {
 		res.Issues = append(res.Issues, "looks contrast failed: "+err.Error())
 		return

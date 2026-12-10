@@ -128,13 +128,16 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		return out
 	}
 
+	endTab := stage("tab open")
 	tab, err := browser.NewTabInContext(grp.browserContextID)
 	if err != nil {
+		endTab()
 		return failAll(err)
 	}
-	defer browser.CloseTab(tab.ID)
+	defer func() { defer stage("tab close")(); browser.CloseTab(tab.ID) }()
 
 	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
+	endTab()
 	if err != nil {
 		return failAll(err)
 	}
@@ -347,21 +350,31 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
 	}
 	loadStarted := time.Now()
+	endNav := stage("navigate+load")
 	if err := navigate(ctx, cl, grp.url); err != nil {
+		endNav()
 		return failAll(err)
 	}
 	select {
 	case <-loadFired:
 	case <-time.After(12 * time.Second):
 	case <-ctx.Done():
+		endNav()
 		return failAll(ctx.Err())
 	}
+	endNav()
 
+	endIdle := stage("network idle")
 	waitNetworkIdle(ctx, inflightCount, 100, 4000)
+	endIdle()
+	endStable := stage("stable (1st)")
 	waitStable(ctx, cl, 40, 2500)
+	endStable()
 	if inflightCount() > 0 {
+		endIdle2 := stage("network idle (retry)")
 		waitNetworkIdle(ctx, inflightCount, 80, 3000)
 		waitStable(ctx, cl, 35, 1000)
+		endIdle2()
 	}
 
 	for i, it := range grp.items {
@@ -380,6 +393,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			})
 		}
 
+		endSwitch := stage("variant switch")
 		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
 			"features": emulatedFeatures(sp.Dark, sp.Media),
 		})
@@ -398,8 +412,12 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			window.scrollTo(0, 0);
 		})()`, sp.Dark, dir)
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": toggleJS})
+		endSwitch()
+		endPrep := stage("modal prepare")
 		modalIssue := opts.looks.prepare(ctx, cl, sp)
+		endPrep()
 
+		endRaf := stage("raf+waitms")
 		// Wait 2 animation frames for CSS theme/viewport repaint
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression":   `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`,
@@ -409,10 +427,13 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			time.Sleep(time.Duration(sp.WaitMs) * time.Millisecond)
 		}
 
+		endRaf()
+		endAudit := stage("auditJS")
 		evalRes, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression":    auditJS,
 			"returnByValue": true,
 		})
+		endAudit()
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"audit error: " + err.Error()}}}
 			continue
@@ -427,7 +448,9 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		_ = json.Unmarshal([]byte(evalWrap.Result.Value), &auditData)
 
 		imgPath := filepath.Join(opts.OutDir, sp.Name+".png")
+		endShot := stage("screenshot")
 		decoded, err := writeScreenshot(ctx, browser, cl, imgPath, opts.IgnoreSelectors)
+		endShot()
 		if err != nil {
 			out[i] = indexedResult{idx: it.idx, res: ShotResult{Spec: sp, Status: "FAIL", Issues: []string{"screenshot error: " + err.Error()}}}
 			continue
@@ -445,14 +468,18 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		st := serverTiming
 		evMu.Unlock()
 
+		endMisc := stage("netIssues+snapshot+cookies")
 		netIssues := resolveNetworkIssues(ctx, cl, nPend)
 		status, issues := evaluateAudit(sp, auditData, cErrs, pExcs, hFails, nil)
 		status, issues = applyTTFBWarning(status, issues, auditData.TTFBMs, opts.MaxTTFBMs)
 		var snapPath string
 		if opts.Snapshots || status != "PASS" {
+			endSnap := stage("mhtml snapshot")
 			snapPath = saveMHTMLSnapshot(ctx, cl, opts.OutDir, sp.Name)
+			endSnap()
 		}
 		cookiesPath := saveShotCookies(ctx, cl, opts.OutDir, sp.Name, sp.URL)
+		endMisc()
 		out[i] = indexedResult{
 			idx: it.idx,
 			res: ShotResult{
@@ -476,7 +503,9 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			out[i].res.Status = "FAIL"
 			out[i].res.Issues = append(out[i].res.Issues, modalIssue)
 		} else if opts.looks != nil {
+			endLooks := stage("looks total")
 			opts.looks.runLooks(ctx, cl, sp, darkClassMissing, &out[i].res)
+			endLooks()
 		}
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
 	}
