@@ -580,3 +580,14 @@ func TestDropResizeLoopsOnlyAfterInPlaceResize(t *testing.T) {
 		t.Fatalf("a loop before the resize stays, one after it goes, other errors stay: %v", got)
 	}
 }
+
+func TestSPAScopeLostIgnoresSmallDrift(t *testing.T) {
+	for _, c := range []struct {
+		full, now int
+		lost      bool
+	}{{807, 792, false}, {10, 0, true}, {100, 79, true}, {100, 80, false}, {0, 0, false}, {5, 5, false}} {
+		if got := spaScopeLost(c.full, c.now); got != c.lost {
+			t.Errorf("spaScopeLost(%d, %d) = %v, want %v", c.full, c.now, got, c.lost)
+		}
+	}
+}

@@ -258,7 +258,7 @@ func (p *looksPlan) runSPA(ctx context.Context, browser *cdp.Browser, opts Optio
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		if page.counts.Scope >= 0 && now.Scope < page.counts.Scope {
+		if spaScopeLost(page.counts.Scope, now.Scope) {
 			finding("missing", fmt.Sprintf("%d scope elements on a full load, %d after navigation", page.counts.Scope, now.Scope))
 		}
 		if now.Canvas < page.counts.Canvas {
@@ -289,4 +289,11 @@ func (p *looksPlan) runSPA(ctx context.Context, browser *cdp.Browser, opts Optio
 		visit(pages[0], true)
 	}
 	return out, nil
+}
+
+// spaScopeLost says whether a page lost its scope elements after a SPA navigation. Counts move a little with time (a
+// calendar or a list that renders a few cells late), so only a real loss counts: none left (what looks reports) or more
+// than a fifth gone.
+func spaScopeLost(fullLoad, now int) bool {
+	return fullLoad > 0 && (now == 0 || now*5 < fullLoad*4)
 }
