@@ -142,6 +142,9 @@ func MergeLooks(defaults, override *Looks) *Looks {
 		if l.Scope != "" {
 			out.Scope = l.Scope
 		}
+		if l.TextSelectors != "" {
+			out.TextSelectors = l.TextSelectors
+		}
 		if l.Checks != nil {
 			out.Checks = l.Checks
 		}
