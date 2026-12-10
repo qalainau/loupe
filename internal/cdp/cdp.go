@@ -22,6 +22,7 @@ import (
 
 // Browser manages a headless Chrome/Chromium instance speaking CDP.
 type Browser struct {
+	frontMu sync.Mutex
 	cmd     *exec.Cmd
 	port    int
 	userDir string
@@ -193,6 +194,12 @@ func waitCDPReady(ctx context.Context, port int) error {
 		}
 	}
 	return errors.New("timed out waiting for Chrome DevTools Protocol")
+}
+
+// LockFront serializes Page.bringToFront: a capture that brings its tab to the front keeps it there until it is done.
+func (b *Browser) LockFront() func() {
+	b.frontMu.Lock()
+	return b.frontMu.Unlock
 }
 
 // Target represents a single browser tab exposed by CDP.

@@ -81,9 +81,34 @@ func captureScreenshot(ctx context.Context, browser *cdp.Browser, cl *cdp.Client
 		}
 		rects = response.Result.Value
 	}
-	raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "optimizeForSpeed": true})
-	if err != nil {
-		return nil, nil, err
+	type captured struct {
+		raw json.RawMessage
+		err error
 	}
-	return raw, rects, nil
+	done := make(chan captured, 1)
+	go func() {
+		raw, err := cl.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "optimizeForSpeed": true})
+		done <- captured{raw, err}
+	}()
+	var c captured
+	select {
+	case c = <-done:
+	case <-time.After(captureFrontAfter):
+		// Headless Chrome on Linux sometimes never produces the frame a background tab's capture waits for (about one run
+		// in four of TestModalRoutesOpenOrFailThroughChrome on CI). Bringing the tab to the front, one tab at a time,
+		// lets the pending capture finish.
+		endFront := stage("capture brought to front")
+		unlock := browser.LockFront()
+		_, _ = cl.Call(ctx, "Page.bringToFront", nil)
+		c = <-done
+		unlock()
+		endFront()
+	}
+	if c.err != nil {
+		return nil, nil, c.err
+	}
+	return c.raw, rects, nil
 }
+
+// captureFrontAfter is how long a capture runs in parallel before its tab is brought to the front.
+var captureFrontAfter = 2 * time.Second
