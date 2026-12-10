@@ -75,7 +75,16 @@
     records.set(canvas, list.filter((box) => {
       const width = Math.min(box.right, right) - Math.max(box.left, left);
       const height = Math.min(box.bottom, bottom) - Math.max(box.top, top);
-      return !(width > 0 && height > 0 && width * height >= (box.right - box.left) * (box.bottom - box.top) * 0.5);
+      if (!(width > 0 && height > 0)) return true;
+      if (width * height >= (box.right - box.left) * (box.bottom - box.top) * 0.5) return false;
+      // Partly covered: when the fill spans the whole height (or width) of the text, only the rest stays visible, so
+      // the box shrinks to it (a frozen right column hides the end of a scrolled number). Rotated text keeps its box.
+      if (!box.corners && top <= box.top && bottom >= box.bottom) {
+        if (left <= box.left) box.left = right; else if (right >= box.right) box.right = left;
+      } else if (!box.corners && left <= box.left && right >= box.right) {
+        if (top <= box.top) box.top = bottom; else if (bottom >= box.bottom) box.bottom = top;
+      }
+      return box.right - box.left > 0 && box.bottom - box.top > 0;
     }));
   };
   for (const name of ['clearRect', 'fillRect']) {

@@ -27,6 +27,10 @@ func falsePosServer() *httptest.Server {
 			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<p>20 万件の売上を、地域・州ごと、年ごとに集計しています。ピボットの基本の操作を試すページです。</p></body></html>`)
 		case "/loading-stuck":
 			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<div class="spinner">読み込み中…</div></body></html>`)
+		case "/canvas-frozen":
+			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<canvas id="c" width="400" height="60" style="width:400px;height:60px"></canvas><script>const x=document.getElementById("c").getContext("2d");x.font="20px sans-serif";x.fillStyle="#000";x.fillText("51116",280,30);const e=280+x.measureText("51116").width*0.63;x.fillStyle="#fff";x.fillRect(e,0,400,60);x.fillStyle="#000";x.fillText("2026-10-01",e+1,30);</script>`+`</body></html>`)
+		case "/canvas-overlap":
+			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<canvas id="c" width="400" height="60" style="width:400px;height:60px"></canvas><script>const x=document.getElementById("c").getContext("2d");x.font="20px sans-serif";x.fillStyle="#000";x.fillText("51116",280,30);const e=280+x.measureText("51116").width*0.63;x.fillText("2026-10-01",e+1,30);</script>`+`</body></html>`)
 		case "/missing.png":
 			http.NotFound(w, r)
 		case "/clip-sr":
@@ -123,6 +127,19 @@ func TestStuckLoadingIgnoresProseThroughChrome(t *testing.T) {
 	}
 	if !shotNamed(t, rep, "stuck").Audit.StuckLoading {
 		t.Fatal("a visible 読み込み中… must still count")
+	}
+}
+
+// A frozen right column paints an opaque background over the right part of scrolled text and draws its own text there:
+// only the visible part of the older text may count. The fill covers 37% of the number (under the 50% that drops it).
+func TestCanvasOverlapTrimsPartlyCoveredTextThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	got := looksOf(t, []manifest.Route{{Name: "frozen", Path: "/canvas-frozen"}, {Name: "plain", Path: "/canvas-overlap"}}, []string{"text-overlap"}, false)
+	if len(got["frozen"]) != 0 {
+		t.Fatalf("text under an opaque fill is hidden, so it cannot overlap: %v", got["frozen"])
+	}
+	if len(got["plain"]) != 1 {
+		t.Fatalf("two canvas texts drawn over each other must count once: %v", got["plain"])
 	}
 }
 
