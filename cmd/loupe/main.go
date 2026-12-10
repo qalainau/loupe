@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -233,7 +234,7 @@ func runCheck(args []string) error {
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
-	cfg, _, err := config.Load(configPath)
+	cfg, loadedPath, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -247,6 +248,11 @@ func runCheck(args []string) error {
 	}
 	if setFlags["timeout"] {
 		opts.TimeoutExplicit = true
+	}
+	if loadedPath != "" {
+		if abs, aerr := filepath.Abs(loadedPath); aerr == nil {
+			opts.ConfigPath = abs
+		}
 	}
 
 	// Multi-target sweep mode when `targets:` is defined in loupe.yaml and --url was not explicitly passed.
