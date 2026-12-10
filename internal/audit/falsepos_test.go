@@ -96,17 +96,6 @@ func TestLightBoxIgnoresReplacedElementsThroughChrome(t *testing.T) {
 	}
 }
 
-func shotNamed(t *testing.T, rep *Report, name string) ShotResult {
-	t.Helper()
-	for _, s := range rep.Shots {
-		if s.Spec.Name == name {
-			return s
-		}
-	}
-	t.Fatalf("shot %q not found", name)
-	return ShotResult{}
-}
-
 func TestBrokenImagesIgnorePlaceholdersThroughChrome(t *testing.T) {
 	chromeOrSkip(t)
 	srv := falsePosServer()
