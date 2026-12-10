@@ -569,3 +569,14 @@ sessionStorage.setItem('seen', '1');
 		}
 	}
 }
+
+func TestDropResizeLoopsOnlyAfterInPlaceResize(t *testing.T) {
+	errs := []string{"window error: ResizeObserver loop completed with undelivered notifications.", "window error: boom", "window error: ResizeObserver loop completed with undelivered notifications."}
+	if got := dropResizeLoops(errs, -1); len(got) != 3 {
+		t.Fatalf("no resize yet keeps all: %v", got)
+	}
+	got := dropResizeLoops(errs, 1)
+	if len(got) != 2 || !strings.Contains(got[0], "ResizeObserver") || got[1] != "window error: boom" {
+		t.Fatalf("a loop before the resize stays, one after it goes, other errors stay: %v", got)
+	}
+}

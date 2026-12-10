@@ -277,6 +277,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		consoleErrors  []string
 		pageExceptions []string
 		windowErrors   []string
+		resizedAt      = -1 // index in windowErrors at Loupe's first in-place resize (-1: none yet)
 		httpFailures   []string
 		netPending     []pendingNetIssue
 		reqStarted     = make(map[string]reqTrack)
@@ -519,6 +520,14 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		sp := it.spec
 
 		if i > 0 {
+			// Resizing the loaded page can make the page's own ResizeObserver callbacks miss a frame; the browser then
+			// reports "ResizeObserver loop ..." although a fresh load at this size does not. Errors of that kind that
+			// arrive after Loupe's resize are not the page's (a fresh load, variant 0, still counts them).
+			evMu.Lock()
+			if resizedAt < 0 {
+				resizedAt = len(windowErrors)
+			}
+			evMu.Unlock()
 			_, _ = call("Emulation.setDeviceMetricsOverride", map[string]any{
 				"width":             sp.Width,
 				"height":            sp.Height,
@@ -606,7 +615,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		cErrs := append([]string(nil), consoleErrors...)
 		pExcs := append([]string(nil), pageExceptions...)
 		if opts.looks == nil || opts.looks.on("errors") {
-			cErrs = append(cErrs, newWindowErrors(windowErrors, cErrs, pExcs)...)
+			cErrs = append(cErrs, newWindowErrors(dropResizeLoops(windowErrors, resizedAt), cErrs, pExcs)...)
 		}
 		hFails := append([]string(nil), httpFailures...)
 		nPend := append([]pendingNetIssue(nil), netPending...)
@@ -939,4 +948,19 @@ func detectProjectMeta() (project, branch, commit string) {
 		commit = strings.TrimSpace(string(out))
 	}
 	return project, branch, commit
+}
+
+// dropResizeLoops removes "ResizeObserver loop" window errors recorded from index from on (after Loupe resized the page in
+// place). from < 0 keeps everything.
+func dropResizeLoops(errs []string, from int) []string {
+	if from < 0 || from >= len(errs) {
+		return errs
+	}
+	out := append([]string(nil), errs[:from]...)
+	for _, e := range errs[from:] {
+		if !strings.Contains(e, "ResizeObserver loop") {
+			out = append(out, e)
+		}
+	}
+	return out
 }
