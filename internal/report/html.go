@@ -26,6 +26,7 @@ type Options struct {
 }
 
 type shotView struct {
+	Unsupported   []manifest.Unsupported
 	Inputs        *audit.InputCoverage
 	Validation    []manifest.FieldValidation
 	Name          string
@@ -142,7 +143,7 @@ func GenerateHTML(opts Options) (string, error) {
 			variant += " · " + s.Spec.Persona
 		}
 		sv := shotView{
-			Inputs: s.Inputs, Validation: s.Spec.FieldValidation,
+			Unsupported: s.Spec.Unsupported, Inputs: s.Inputs, Validation: s.Spec.FieldValidation,
 			Name:          s.Spec.Name,
 			URL:           s.Spec.URL,
 			Status:        s.Status,
@@ -271,7 +272,9 @@ const reportHTMLTemplate = `<!doctype html>
     </div>
   </div>
 
-  {{range .Shots}}
+  {{range $page,$fields := .Report.UnsupportedPages}}<details><summary>SKIP · {{$page}}</summary><ul>{{range $fields}}<li>{{.Field}} · {{.Reason}}</li>{{end}}</ul></details>{{end}}
+{{with .Report.SkippedRoutes}}<ul>{{range .}}<li>SKIP · {{.Field}} · {{.Reason}}</li>{{end}}</ul>{{end}}
+{{range .Shots}}
   <div class="shot">
     <div class="shot-head">
       <div>
@@ -290,6 +293,7 @@ const reportHTMLTemplate = `<!doctype html>
     {{if .Canvas}}<p>{{if $.IsJA}}未検証の Canvas{{else}}Untested canvases{{end}}: {{.Canvas}}</p>{{end}}
     <ul>{{range .Checks}}<li>{{.Field}} · {{.Check}} · {{.Status}} {{.Detail}}</li>{{end}}</ul></details>
     {{end}}
+    {{with .Unsupported}}<details><summary>{{if $.IsJA}}未検証の項目{{else}}Untested fields and actions{{end}}</summary><ul>{{range .}}<li>{{.Field}} · {{.Reason}}</li>{{end}}</ul></details>{{end}}
     {{with .Validation}}<details><summary>Filament / Laravel</summary><ul>{{range .}}<li>{{.Field}} · {{.Status}} {{.Reason}}<ul>{{range .LaravelCases}}<li>{{.Rule}} / {{.Case}} · expected={{.Expected}}, actual={{.Actual}}</li>{{end}}{{range .SkippedRules}}<li>SKIP · {{.}}</li>{{end}}</ul></li>{{end}}</ul></details>{{end}}
     {{if .Issues}}
     <div class="issues">

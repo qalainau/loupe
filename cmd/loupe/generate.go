@@ -21,6 +21,7 @@ import (
 
 func runGenerate(args []string) error {
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
+	success := fs.Bool("include-action-success", false, "Generate confirmation scenarios for declared actions with observable outcomes")
 	budget := fs.Int("max-transitions", 32, "Maximum offline transition probes per rendered page")
 	depth := fs.Int("max-depth", 3, "Maximum transitions per explored path")
 	auth := fs.String("config", "", "Use login, header and cookie settings from an existing Loupe config")
@@ -88,7 +89,7 @@ func runGenerate(args []string) error {
 			if !strings.EqualFold(target.Host, u.Host) || target.Scheme != u.Scheme {
 				return fmt.Errorf("form route outside panel origin")
 			}
-			if r.Form == nil || *auth != "" {
+			if r.Form == nil || (r.DiscoverForm && len(r.FieldValidation) == 0) || *auth != "" {
 				actual, err := audit.DiscoverForm(ctx, target.String(), opts, *budget, *depth)
 				wantPath := target.RequestURI()
 				if target.Fragment != "" {
@@ -106,13 +107,7 @@ func runGenerate(args []string) error {
 					fmt.Fprintln(os.Stderr, "Skipping", note)
 					continue
 				}
-				if r.Form == nil {
-					r.Path = actual.Path
-					r.Form = actual.Form
-					r.FieldValidation = actual.FieldValidation
-				} else if actual.Form != nil {
-					r.Form.Exploration = actual.Form.Exploration
-				}
+				r.AttachRenderedForm(actual)
 			}
 			routes = append(routes, r)
 		}
@@ -127,7 +122,7 @@ func runGenerate(args []string) error {
 		}
 		routes = []manifest.Route{r}
 	}
-	c := generate.Build(routes, *intent)
+	c := generate.BuildWithActionSuccess(routes, *intent, *success)
 	c.SkippedRoutes = skipped
 	if len(sources) > 0 && !*brief && *provider == "" {
 		return fmt.Errorf("--source is used with --context or --ai-command")

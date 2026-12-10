@@ -64,6 +64,7 @@ func waitStable(ctx context.Context, cl *cdp.Client, quietMs, maxWaitMs int) {
 
 // StepResult records the outcome of a single interaction/assertion step.
 type StepResult struct {
+	Skipped    string `json:"skipped,omitempty"`
 	Action     string `json:"action"`
 	Target     string `json:"target,omitempty"`
 	OK         bool   `json:"ok"`
@@ -150,6 +151,7 @@ func runSteps(
 ) ([]StepResult, []string) {
 	var results []StepResult
 	var failures []string
+	var checkpoint actionCheckpoint
 
 	settle := func() {
 		if inflightCount != nil {
@@ -168,6 +170,8 @@ func runSteps(
 		var err error
 
 		switch st.Action {
+		case "mark_requests", "assert_request", "assert_no_request", "mark_document", "assert_reloaded", "assert_same_document", "remember_form_values", "assert_form_values", "assert_form_changed":
+			err = checkpoint.verify(ctx, cl, netIntercept, st)
 		case "goto":
 			targetURL := resolveRouteURL(baseURL, st.Value)
 			if tryInertiaNavigate(ctx, cl, targetURL) {
@@ -198,7 +202,8 @@ func runSteps(
 				%s
 				const el = findEl(%s, %s, %s);
 				if (!el) return 'input not found: ' + %s;
-				el.scrollIntoView({ block: 'center' });
+				if (el.matches(':disabled,[aria-disabled=true]') || el.readOnly) return 'field is not editable';
+                el.scrollIntoView({ block: 'center' });
 				el.focus();
 				const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
 				const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -339,7 +344,7 @@ func runSteps(
 				check();
 			})`, dur, st.Value, jsStr(st.Value)))
 
-		case "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected", "assert_order", "assert_inside":
+		case "assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected", "assert_order", "assert_inside":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
                 const e=document.querySelector(%s),action=%s;
                 if(!e)return 'assertion target missing';
@@ -349,7 +354,8 @@ func runSteps(
                     return nodes.every((n,i)=>n && n.parentElement===e && (!i || (nodes[i-1].compareDocumentPosition(n)&4)))?'':'unexpected item order';
                 }
                 if(action==='assert_inside')return document.querySelector(%s)?.contains(e)?'':'unexpected drop location';
-                const properties={assert_checked:e.checked===true,assert_unchecked:e.checked===false,assert_enabled:!e.matches(':disabled,[aria-disabled=true]'),assert_disabled:e.matches(':disabled,[aria-disabled=true]'),assert_open:e.open===true,assert_closed:e.open===false,assert_expanded:e.getAttribute('aria-expanded')==='true',assert_collapsed:e.getAttribute('aria-expanded')==='false',assert_selected:e.getAttribute('aria-selected')==='true'};
+                const required=e.required===true || e.getAttribute('aria-required')==='true';
+                const properties={assert_required:required,assert_optional:!required,assert_checked:e.checked===true,assert_unchecked:e.checked===false,assert_enabled:!e.matches(':disabled,[aria-disabled=true]'),assert_disabled:e.matches(':disabled,[aria-disabled=true]'),assert_open:e.open===true,assert_closed:e.open===false,assert_expanded:e.getAttribute('aria-expanded')==='true',assert_collapsed:e.getAttribute('aria-expanded')==='false',assert_selected:e.getAttribute('aria-selected')==='true'};
                 return properties[action]?'':'unexpected control state: '+action
             })()`, jsStr(st.Selector), jsStr(st.Action), jsStr(st.Value), jsStr(st.ToSelector)))
 		case "assert_invalid", "assert_valid":
@@ -485,6 +491,12 @@ func runSteps(
 		}
 
 		res.DurationMs = time.Since(t0).Milliseconds()
+		if err == errAmbientRequests {
+			res.OK = false
+			res.Skipped = err.Error()
+			results = append(results, res)
+			continue
+		}
 		if err != nil {
 			res.OK = false
 			res.Error = err.Error()

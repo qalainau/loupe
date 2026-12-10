@@ -3,6 +3,8 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"github.com/qalainau/loupe/internal/manifest"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -18,10 +20,13 @@ type netRule struct {
 
 // networkInterceptor manages CDP Fetch.requestPaused rules (slow / block / read-only) for a single tab.
 type networkInterceptor struct {
-	mu       sync.Mutex
-	enabled  bool
-	readOnly bool
-	rules    []netRule
+	watching      bool
+	requestFilter *manifest.RequestMatch
+	observed      map[string]int
+	mu            sync.Mutex
+	enabled       bool
+	readOnly      bool
+	rules         []netRule
 }
 
 func (n *networkInterceptor) enableReadOnly(ctx context.Context, cl *cdp.Client) error {
@@ -127,4 +132,38 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 			"requestId": p.RequestID,
 		})
 	}()
+}
+
+func (n *networkInterceptor) startObservation(filter *manifest.RequestMatch) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.watching = true
+	n.requestFilter = filter
+	n.observed = make(map[string]int)
+}
+
+func (n *networkInterceptor) noteRequest(method, rawURL string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.watching {
+		return
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return
+	}
+	f := n.requestFilter
+	if f != nil && ((f.Method != "" && !strings.EqualFold(f.Method, method)) || (f.Path != "" && f.Path != u.EscapedPath())) {
+		return
+	}
+	n.observed[method+" "+u.Host+u.EscapedPath()]++
+}
+
+func (n *networkInterceptor) takeObservation(stop bool) map[string]int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	events := n.observed
+	n.observed = make(map[string]int)
+	n.watching = !stop
+	return events
 }

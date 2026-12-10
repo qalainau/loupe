@@ -25,11 +25,25 @@ type cachedCookie struct {
 	SameSite string  `json:"sameSite,omitempty"`
 }
 
+func loginCacheIdentity(persona, email, login string, headers map[string]string, cookies []CookieSpec) string {
+	raw, _ := json.Marshal([]any{persona, email, login, headers, cookies})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func personaIdentity(personas []PersonaConfig) []string {
+	var ids []string
+	for _, p := range personas {
+		ids = append(ids, loginCacheIdentity(p.Name, p.Email, p.LoginURL, p.Headers, p.Cookies))
+	}
+	return ids
+}
+
 func sessionCachePath(baseURL, persona string) string {
 	u, _ := url.Parse(baseURL)
 	host := "local"
 	if u != nil && u.Host != "" {
-		host = u.Host
+		host = u.String()
 	}
 	if persona == "" {
 		persona = "default"
@@ -153,4 +167,48 @@ func sessionStillValid(ctx context.Context, browser *cdp.Browser, browserContext
 		return false
 	}
 	return true
+}
+
+// Seed only the current run's login cookies when a manifest subdivides a login into roles.
+func copyLoginCookies(ctx context.Context, b *cdp.Browser, from, to, baseURL string) error {
+	src, err := b.NewTabInContext(from)
+	if err != nil {
+		return err
+	}
+	defer b.CloseTab(src.ID)
+	client, err := cdp.Dial(src.WebSocketDebuggerURL)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	raw, err := client.Call(ctx, "Network.getCookies", map[string]any{"urls": []string{baseURL}})
+	if err != nil {
+		return err
+	}
+	var jar struct {
+		Cookies []cachedCookie `json:"cookies"`
+	}
+	if err = json.Unmarshal(raw, &jar); err != nil {
+		return err
+	}
+	for i := range jar.Cookies {
+		if jar.Cookies[i].Expires < 0 {
+			jar.Cookies[i].Expires = 0
+		}
+	}
+	if len(jar.Cookies) == 0 {
+		return nil
+	}
+	dst, err := b.NewTabInContext(to)
+	if err != nil {
+		return err
+	}
+	defer b.CloseTab(dst.ID)
+	dest, err := cdp.Dial(dst.WebSocketDebuggerURL)
+	if err != nil {
+		return err
+	}
+	defer dest.Close()
+	_, err = dest.Call(ctx, "Network.setCookies", map[string]any{"cookies": jar.Cookies})
+	return err
 }

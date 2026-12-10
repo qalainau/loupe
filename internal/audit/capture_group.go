@@ -477,11 +477,26 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 		status = "FAIL"
 		issues = append(issues, fmt.Sprintf("%d uncaught JS exception(s)", len(pExcs)))
 	}
-	if len(hFails) > 0 {
+	expectedDenial := spec.ExpectStatus >= 400 && audit.NavigationStatus == spec.ExpectStatus
+	if spec.ExpectStatus != 0 && audit.NavigationStatus != spec.ExpectStatus {
 		status = "FAIL"
-		issues = append(issues, fmt.Sprintf("%d HTTP >=400 response(s)", len(hFails)))
+		issues = append(issues, fmt.Sprintf("expected HTTP %d for document, got %d", spec.ExpectStatus, audit.NavigationStatus))
 	}
-	if audit.TextLength < 20 {
+	failures := len(hFails)
+	if expectedDenial {
+		document := strings.SplitN(spec.URL, "#", 2)[0]
+		for _, msg := range hFails {
+			if msg == fmt.Sprintf("%d %s", spec.ExpectStatus, document) {
+				failures--
+				break
+			}
+		}
+	}
+	if failures > 0 {
+		status = "FAIL"
+		issues = append(issues, fmt.Sprintf("%d unexpected HTTP >=400 response(s)", failures))
+	}
+	if audit.TextLength < 20 && !expectedDenial {
 		status = "FAIL"
 		issues = append(issues, "page appears empty (text_length < 20)")
 	}
@@ -585,6 +600,12 @@ func filterAffectedRoutes(m *manifest.Manifest, cachePath string) ([]manifest.Ro
 		for _, shot := range shots {
 			name := shot.Spec.manifestRoute
 			failed[name] = failed[name] || (shot.Status != "PASS" && shot.Status != "WARN")
+			for _, step := range shot.Steps {
+				if step.Skipped != "" {
+					failed[name] = true
+					break
+				}
+			}
 			if shot.Inputs != nil {
 				for _, c := range shot.Inputs.Checks {
 					if c.Status == "WARN" {

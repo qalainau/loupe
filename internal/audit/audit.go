@@ -23,6 +23,7 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
+	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	AutoInputs      bool              `json:"auto_inputs,omitempty"`
 	Viewports []Viewport `json:"viewports,omitempty"`
 	IgnoreSelectors []string `json:"ignore_selectors,omitempty"`
@@ -79,6 +80,8 @@ type CookieSpec struct {
 
 // ShotSpec describes a single viewport/theme/persona capture target.
 type ShotSpec struct {
+	ExpectStatus     int                        `json:"expect_status,omitempty"`
+	Unsupported      []manifest.Unsupported     `json:"unsupported,omitempty"`
 	FieldValidation  []manifest.FieldValidation `json:"field_validation,omitempty"`
 	manifestRoute   string
 	Name            string            `json:"name"`
@@ -101,6 +104,7 @@ type ShotSpec struct {
 
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
 type DOMAudit struct {
+	NavigationStatus   int      `json:"navigation_status,omitempty"`
 	Title              string   `json:"title"`
 	H1                 string   `json:"h1"`
 	InertiaComponent   string   `json:"inertia_component,omitempty"`
@@ -154,6 +158,8 @@ type Summary struct {
 
 // Report is the top-level JSON output of `loupe check`.
 type Report struct {
+	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
+	SkippedRoutes    []manifest.Unsupported            `json:"skipped_routes,omitempty"`
 	RunID           string       `json:"run_id"`
 	Project         string       `json:"project,omitempty"`
 	GitBranch       string       `json:"git_branch,omitempty"`
@@ -228,6 +234,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	defer browser.Close()
 
 	baseURL := strings.TrimRight(opts.BaseURL, "/")
+	// Reuse the Chrome process, never its identity or persistent site storage.
+	runContext, err := browser.CreateContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("create audit browser context: %w", err)
+	}
+	defer browser.DisposeContext(context.Background(), runContext)
+	defaultLogin := loginCacheIdentity("default", opts.Email, opts.LoginURL, opts.Headers, opts.Cookies)
 
 	if opts.Email != "" && opts.Password != "" && len(opts.Personas) == 0 {
 		loginURL := opts.LoginURL
@@ -235,13 +248,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			loginURL = baseURL + "/login"
 		}
 		needLogin := true
-		if opts.SessionCache && loadCachedSession(ctx, browser, "", baseURL, "default") {
-			if sessionStillValid(ctx, browser, "", baseURL, loginURL) {
+		if opts.SessionCache && loadCachedSession(ctx, browser, runContext, baseURL, defaultLogin) {
+			if sessionStillValid(ctx, browser, runContext, baseURL, loginURL) {
 				needLogin = false
 			}
 		}
 		if needLogin {
-			if err := performFormLoginInContext(ctx, browser, "", loginURL, opts.Email, opts.Password, opts.Headers, opts.Cookies, opts.SessionCache, baseURL, "default"); err != nil {
+			if err := performFormLoginInContext(ctx, browser, runContext, loginURL, opts.Email, opts.Password, opts.Headers, opts.Cookies, opts.SessionCache, baseURL, defaultLogin); err != nil {
 				return nil, fmt.Errorf("form login failed: %w", err)
 			}
 		}
@@ -266,14 +279,15 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				if lURL == "" {
 					lURL = baseURL + "/login"
 				}
+				cacheKey := loginCacheIdentity(p.Name, p.Email, lURL, p.Headers, p.Cookies)
 				needLogin := true
-				if opts.SessionCache && loadCachedSession(ctx, browser, bcID, baseURL, p.Name) {
+				if opts.SessionCache && loadCachedSession(ctx, browser, bcID, baseURL, cacheKey) {
 					if sessionStillValid(ctx, browser, bcID, baseURL, lURL) {
 						needLogin = false
 					}
 				}
 				if needLogin {
-					if err := performFormLoginInContext(ctx, browser, bcID, lURL, p.Email, p.Password, p.Headers, p.Cookies, opts.SessionCache, baseURL, p.Name); err != nil {
+					if err := performFormLoginInContext(ctx, browser, bcID, lURL, p.Email, p.Password, p.Headers, p.Cookies, opts.SessionCache, baseURL, cacheKey); err != nil {
 						return nil, fmt.Errorf("login for persona %q: %w", p.Name, err)
 					}
 				}
@@ -289,8 +303,24 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		saveHashes func([]ShotResult) error
 	)
 
+	var skippedRoutes []manifest.Unsupported
+	filterReadOnly := func(routes []manifest.Route) []manifest.Route {
+		if !opts.ReadOnly {
+			return routes
+		}
+		var kept []manifest.Route
+		for _, r := range routes {
+			if r.SideEffects {
+				skippedRoutes = append(skippedRoutes, manifest.Unsupported{Field: r.Name, Reason: "side effects disabled in read-only mode"})
+				continue
+			}
+			kept = append(kept, r)
+		}
+		return kept
+	}
 	var discoveryVariants []ShotSpec
 	captureDiscovery := func(spec ShotSpec) (ShotResult, error) {
+		spec.BrowserContextID = runContext
 		variants := viewportSpecs(spec, opts.Viewports)
 		discoveryVariants = append(discoveryVariants, variants[1:]...)
 		return captureShot(ctx, browser, variants[0], opts)
@@ -299,7 +329,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		mode = "config"
 		specs = buildSpecsFromManifest(baseURL, &manifest.Manifest{
 			Version: "1",
-			Routes:  opts.RouteSpecs,
+			Routes:  filterReadOnly(opts.RouteSpecs),
 		}, opts)
 	} else if len(opts.Routes) > 0 {
 		mode = "explicit"
@@ -327,10 +357,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if m != nil {
 			mode = "manifest"
 			framework = m.Framework
+			m.Routes = filterReadOnly(m.Routes)
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
-				if opts.AutoInputs || len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 {
-					identity, _ := json.Marshal([]any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors, opts.AutoInputs})
+				if opts.AutoInputs || len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 || opts.Email != "" || len(opts.Cookies)+len(opts.Headers)+len(opts.Personas) > 0 || opts.Persona != "" {
+					identity, _ := json.Marshal([]any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors, opts.AutoInputs, defaultLogin, opts.Persona, personaIdentity(opts.Personas)})
 					m.AssetsHash = string(identity)
 				}
 				affectedRoutes, saveHashes = filterAffectedRoutes(m, filepath.Join(filepath.Dir(opts.OutDir), "manifest-hashes.json"))
@@ -417,6 +448,36 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		specs = expandSpecsForPersonas(specs, opts.Personas, personaContexts)
 	}
 
+	manifestRoles := make(map[string]bool)
+	for _, spec := range specs {
+		if spec.Persona != "" {
+			manifestRoles[spec.Persona] = true
+		}
+	}
+	for i := range specs {
+		if specs[i].BrowserContextID != "" {
+			continue
+		}
+		id := runContext
+		if name := specs[i].Persona; name != "" && len(manifestRoles) > 1 {
+			id = personaContexts[name]
+			if id == "" {
+				id, err = browser.CreateContext(ctx)
+				if err != nil {
+					return nil, err
+				}
+				personaContexts[name] = id
+				defer browser.DisposeContext(context.Background(), id)
+				if opts.Email != "" && opts.Password != "" {
+					if err := copyLoginCookies(ctx, browser, runContext, id, baseURL); err != nil {
+						return nil, fmt.Errorf("initialize persona %q: %w", name, err)
+					}
+				}
+			}
+		}
+		specs[i].BrowserContextID = id
+	}
+
 	if len(specs) > 0 {
 		results := make([]ShotResult, len(specs))
 		groups := groupSpecs(specs)
@@ -458,6 +519,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 
 	sheetPath := filepath.Join(opts.OutDir, "contact-sheet.png")
+	if len(tiles) == 0 {
+		sheetPath = ""
+	}
 	if err := sheet.WriteContactSheet(sheetPath, tiles); err != nil {
 		return nil, fmt.Errorf("contact sheet: %w", err)
 	}
@@ -485,6 +549,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		project = opts.Project
 	}
 	rep := &Report{
+		SkippedRoutes:    skippedRoutes,
+		UnsupportedPages: opts.UnsupportedPages,
 		RunID:           fmt.Sprintf("%s-%04d", started.Format("20060102-150405"), started.Nanosecond()/100000%10000),
 		Project:         project,
 		GitBranch:       branch,
@@ -575,7 +641,12 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 				baseName = p.Name + "-" + baseName
 			}
 
+			if r.Form != nil {
+				r.Unsupported = append(r.Unsupported, r.Form.Unsupported...)
+			}
 			baseSpec := ShotSpec{
+				Unsupported:     r.Unsupported,
+				ExpectStatus:    r.ExpectStatus,
 				manifestRoute:   r.Name,
 				FieldValidation: r.FieldValidation,
 				Name:            baseName,
@@ -1004,6 +1075,7 @@ const auditJS = `(() => {
     untranslated_keys: untranslated,
     sidebar_links: Array.from(new Set(sidebarLinks)),
     row_links: Array.from(new Set(rowLinks)).slice(0, 60),
+    navigation_status: nav?.responseStatus || 0,
     ttfb_ms: ttfbMs,
     load_ms: loadMs
   });
@@ -1094,9 +1166,11 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 						Type      string `json:"type"`
 						Request   struct {
 							Method string `json:"method"`
+							URL    string `json:"url"`
 						} `json:"request"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
+						netIntercept.noteRequest(p.Request.Method, p.Request.URL)
 						// Exclude long-lived streams (SSE / WebSocket) from network-idle tracking.
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
 							evMu.Lock()
@@ -1263,6 +1337,15 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		time.Sleep(time.Duration(spec.WaitMs) * time.Millisecond)
 	}
 
+	// A route's HTTP contract applies to the initial navigation, even if a step
+	// later opens a different document.
+	var initialStatus int
+	if spec.ExpectStatus != 0 {
+		if err := readJS(ctx, cl, "performance.getEntriesByType('navigation')[0]?.responseStatus || 0", &initialStatus); err != nil {
+			return ShotResult{}, err
+		}
+	}
+
 	// Execute optional interaction/assertion steps
 	var stepResults []StepResult
 	var stepFailures []string
@@ -1291,6 +1374,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_ = json.Unmarshal(evalRes, &evalWrap)
 	var audit DOMAudit
 	_ = json.Unmarshal([]byte(evalWrap.Result.Value), &audit)
+	if spec.ExpectStatus != 0 {
+		audit.NavigationStatus = initialStatus
+	}
 
 	imgPath := filepath.Join(opts.OutDir, spec.Name+".png")
 	decoded, err := writeScreenshot(ctx, browser, cl, imgPath, opts.IgnoreSelectors)
@@ -1309,6 +1395,14 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 
 	netIssues := resolveNetworkIssues(ctx, cl, nPend)
 	status, issues := evaluateAudit(spec, audit, cErrs, pExcs, hFails, stepFailures)
+	for _, st := range stepResults {
+		if st.Skipped != "" {
+			issues = append(issues, st.Skipped)
+			if status == "PASS" {
+				status = "WARN"
+			}
+		}
+	}
 	status, issues = applyTTFBWarning(status, issues, audit.TTFBMs, opts.MaxTTFBMs)
 	var snapPath string
 	if opts.Snapshots || status != "PASS" {

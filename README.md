@@ -69,6 +69,12 @@ loupe generate --url http://localhost:8000/admin --route products-create --out p
 
 Running `loupe generate --url http://localhost:8000 --route NAME` reads the manifest and, for routes marked for browser discovery, visits the rendered form, combining static adapter discovery with browser inspection. Adapters extract static metadata where available—Next.js and Nuxt `formSchemas`/`formRules` (or zero-schema pages), Laravel literal `FormRequest::rules` arrays, Filament schemas, wizards, and modal actions, Rails unconditional Active Model validations, and Django `FormView.form_class` fields. Discovered server rules help choose test inputs while UI validity checks exercise rendered form constraints, and `--context` prints discovery details and skip notes for dynamic or unsupported patterns.
 
+### Declared form workflows
+
+These options are available on the `main` branch after `0.2.0`. Loupe reads optional manifest v1 `field_validation` conditions (`visible_when`, `required_when`, `disabled_when`) and `form.paths` navigation steps, and `form.unsupported` entries name fields and reasons in context, generated YAML, and check reports.
+
+Action cancel tests can check dialog closure, preserved inputs, HTTP requests, and flash (for example, `{"method":"POST","path":"/orders/preview"}` as a request matcher in `cancel.request` paired with `sends_request:false`). Opt in with `loupe generate --include-action-success`; read-only `check` lists `side_effects` scenarios as skipped, and browser storage is isolated for each run even when Chrome stays warm.
+
 ## Commands
 
 ```bash

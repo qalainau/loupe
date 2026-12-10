@@ -11,7 +11,8 @@
       if(e.hasAttribute(k)) attrs[k]=k==='required'?'true':e.getAttribute(k);
     const id=selector(e);
     return {field:id,selector:id,binding:e.name || e.id,visible:!!(e.getClientRects().length && getComputedStyle(e).visibility!=='hidden'),label:e.labels?.[0]?.textContent.trim()||e.getAttribute('aria-label')||e.placeholder||e.name||'',
-      control:e.type,editable:!e.matches(':disabled,[readonly]') && ['text','email','textarea','search','number'].includes(e.type)
+      options:e.tagName==='SELECT'?Array.from(e.options).filter(o=>!o.matches(':disabled')&&!o.hidden).map(o=>o.value):undefined,
+      read_only:e.matches(':disabled,[readonly]'),control:e.tagName==='SELECT'?(e.multiple?'select-multiple':'select'):e.type,editable:!e.matches(':disabled,[readonly]') && ['text','email','textarea','search','number'].includes(e.type)
         && !/password|one-time-code|cc-/i.test([e.autocomplete,e.name].join(' ')) && !e.hasAttribute('pattern'),
       browser_attributes:attrs};
   });

@@ -1,9 +1,68 @@
+export interface LoupeCondition {
+  field: string;
+  op: '==' | '!=' | 'in' | 'not_in' | '>' | '<' | '>=' | '<=' | 'truthy' | 'falsy';
+  value?: string;
+  values?: string[];
+}
+
+export interface LoupeFieldValidation {
+  field: string;
+  selector: string;
+  control: string;
+  editable?: boolean;
+  visible?: boolean;
+  read_only?: boolean;
+  always_required?: boolean;
+  options?: string[];
+  visible_when?: LoupeCondition | LoupeCondition[];
+  required_when?: LoupeCondition | LoupeCondition[];
+  disabled_when?: LoupeCondition | LoupeCondition[];
+  browser_attributes?: Record<string, string>;
+}
+
+export interface LoupeActionOutcome {
+  closes_dialog?: boolean;
+  sends_request?: boolean;
+  request?: { method?: string; path?: string };
+  keeps_form_values?: boolean;
+  reloads?: boolean;
+  flash?: boolean;
+  flash_selector?: string;
+  side_effects?: boolean;
+}
+
+export interface LoupeFormContract {
+  paths?: Record<string, Array<{
+    action: 'click' | 'wait_visible' | 'wait_hidden' | 'select' | 'fill' | 'check' | 'uncheck';
+    selector: string;
+    value?: string;
+  }>>;
+  unsupported?: Array<{ field?: string; reason: string }>;
+  actions?: Array<{
+    name: string;
+    label?: string;
+    selector: string;
+    modal?: boolean;
+    dialog?: string;
+    close_button?: boolean;
+    close?: string;
+    confirm_selector?: string;
+    form_selector?: string;
+    cancel?: LoupeActionOutcome;
+    success?: LoupeActionOutcome;
+  }>;
+  wizards?: Array<{ id?: string; start: number; next?: string; previous?: string; steps: Array<{ id?: string; selector?: string; label?: string; fields: string[] }> }>;
+}
+
 export interface LoupeRoute {
   name: string;
   path: string;
   kind?: string;
   hash?: string;
   discover_form?: boolean;
+  field_validation?: LoupeFieldValidation[];
+  form?: LoupeFormContract;
+  expect_status?: number;
   form_schema?: Record<string, unknown>;
   form_rules?: Record<string, string[]>;
 }
@@ -11,6 +70,7 @@ export interface LoupeRoute {
 export interface NuxtManifestOptions {
   rootDir?: string;
   enabled?: boolean;
+  formContracts?: Record<string, Pick<LoupeRoute, 'field_validation' | 'form' | 'expect_status'>>;
   formSchemas?: Record<string, Record<string, unknown>>;
   formRules?: Record<string, Record<string, string[]>>;
   extraRoutes?: LoupeRoute[];

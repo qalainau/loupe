@@ -25,15 +25,21 @@ func elementPoint(ctx context.Context, cl *cdp.Client, sel, label, text, positio
 		const el = findEl(%s, %s, %s);
 		if (!el) return JSON.stringify({ err: 'element not found' });
 		el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-		const r = el.getBoundingClientRect();
-		const left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
-        const pos=%s;
-        const x = pos==='left' ? left+Math.min(2,(right-left)/2) : pos==='right' ? right-Math.min(2,(right-left)/2) : (left+right)/2;
-        const y = pos==='top' ? top+Math.min(2,(bottom-top)/2) : pos==='bottom' ? bottom-Math.min(2,(bottom-top)/2) : (top+bottom)/2;
-		const hit = document.elementFromPoint(x,y);
-		if (!r.width || !r.height || !el.contains(hit) || el.matches(':disabled'))
-			return JSON.stringify({err:'target is hidden, disabled or covered'});
-		return JSON.stringify({x,y});
+		const pos=%s;
+        function point() {
+            const r=el.getBoundingClientRect();
+            const left=Math.max(0,r.left), right=Math.min(innerWidth,r.right), top=Math.max(0,r.top), bottom=Math.min(innerHeight,r.bottom);
+            if (left>=right || top>=bottom || el.matches(':disabled')) return null;
+            const x=pos==='left'?left+Math.min(2,(right-left)/2):pos==='right'?right-Math.min(2,(right-left)/2):(left+right)/2;
+            const y=pos==='top'?top+Math.min(2,(bottom-top)/2):pos==='bottom'?bottom-Math.min(2,(bottom-top)/2):(top+bottom)/2;
+            return el.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+        }
+        let hit=point();
+        if (!hit) {
+            el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+            hit=point();
+        }
+        return JSON.stringify(hit || {err:'target is hidden, disabled or covered'});
 	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text), jsStr(position))
 
 	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{

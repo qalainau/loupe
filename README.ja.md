@@ -69,6 +69,12 @@ loupe generate --url http://localhost:8000/admin --route products-create --out p
 
 `loupe generate --url http://localhost:8000 --route NAME` を実行すると、マニフェストを読み取り、ブラウザ探索の対象ルートでは描画済みのフォームにアクセスし、各アダプタの静的解析とブラウザ探索を組み合わせてテストを生成します。Next.js・Nuxt の `formSchemas`／`formRules`（スキーマ未指定ページにも対応）、Laravel のリテラルな `FormRequest::rules` 配列、Filament のスキーマ・ウィザード・モーダルアクション、Rails の無条件な Active Model 制約、Django の `FormView.form_class` フィールドを自動で読み取れます。取得したサーバ側のルールはテスト入力の選定に役立ち、UI の妥当性チェックはブラウザ上の描画制約を検証するため、動的ルールや未対応パターンの扱いを含めた探索詳細とスキップメモは `--context` で確認してください。
 
+### フォーム定義から生成するテスト
+
+これらのオプションは `0.2.0` 以降の `main` ブランチにあります。Loupe は任意の manifest v1 にある `field_validation` の `visible_when` / `required_when` / `disabled_when` 条件と `form.paths` のナビゲーション手順を読み込み、`form.unsupported` エントリはコンテキスト、生成される YAML、check レポートにフィールド名と理由を示します。
+
+アクションのキャンセルテストでは、ダイアログが閉じること、入力値の保持、HTTP リクエスト、flash を確認できます（例: `cancel.request` にリクエストマッチャー `{"method":"POST","path":"/orders/preview"}` を指定し、`sends_request:false` と組み合わせる）。オプトインするには `loupe generate --include-action-success` を使います。読み取り専用の `check` では `side_effects` シナリオがスキップとして一覧表示され、Chrome をウォーム状態のままにしてもブラウザストレージは実行ごとに分離されます。
+
 ## 主なコマンド
 
 ```bash

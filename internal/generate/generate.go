@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,22 +17,38 @@ import (
 )
 
 type Target struct {
-	Rules      []string                 `json:"server_rules,omitempty"`
-	Steps      map[string]manifest.Step `json:"-"`
-	Observed   string                   `json:"observed,omitempty"`
-	Label      string                   `json:"label,omitempty"`
-	Selector   string                   `json:"selector"`
-	Allowed    []string                 `json:"allowed"`
-	Sample     string                   `json:"sample,omitempty"`
-	Attributes map[string]string        `json:"attributes,omitempty"`
+	sideEffects bool
+	Rules       []string                 `json:"server_rules,omitempty"`
+	Steps       map[string]manifest.Step `json:"-"`
+	Observed    string                   `json:"observed,omitempty"`
+	Label       string                   `json:"label,omitempty"`
+	Selector    string                   `json:"selector"`
+	Allowed     []string                 `json:"allowed"`
+	Sample      string                   `json:"sample,omitempty"`
+	Attributes  map[string]string        `json:"attributes,omitempty"`
 }
 type Page struct {
-	FormRules map[string][]string `json:"declared_form_rules,omitempty"`
-	Name      string              `json:"name"`
-	Path      string              `json:"path"`
-	Targets   map[string]Target   `json:"targets"`
-	Notes     []string            `json:"notes,omitempty"`
+	FieldConditions map[string]map[string]manifest.Conditions `json:"field_conditions,omitempty"`
+	Paths           map[string][]manifest.Step                `json:"paths,omitempty"`
+	Unsupported     []manifest.Unsupported                    `json:"unsupported,omitempty"`
+	Actions         []manifest.FormAction                     `json:"actions,omitempty"`
+	FormRules       map[string][]string                       `json:"declared_form_rules,omitempty"`
+	Name            string                                    `json:"name"`
+	Path            string                                    `json:"path"`
+	Targets         map[string]Target                         `json:"targets"`
+	Notes           []string                                  `json:"notes,omitempty"`
 }
+
+func (p *Page) skip(field, reason string) {
+	for _, skip := range p.Unsupported {
+		if skip.Field == field && skip.Reason == reason {
+			return
+		}
+	}
+	p.Unsupported = append(p.Unsupported, manifest.Unsupported{Field: field, Reason: reason})
+	p.Notes = append(p.Notes, field+": "+reason)
+}
+
 type Move struct {
 	Action string `json:"action"`
 	Target string `json:"target"`
@@ -50,26 +68,33 @@ type Context struct {
 	Rules         []Scenario        `json:"rule_scenarios"`
 }
 type Route struct {
-	Name  string          `yaml:"name"`
-	Path  string          `yaml:"path"`
-	Steps []manifest.Step `yaml:"steps"`
+	SideEffects bool                   `yaml:"side_effects,omitempty"`
+	Unsupported []manifest.Unsupported `yaml:"unsupported,omitempty"`
+	Name        string                 `yaml:"name"`
+	Path        string                 `yaml:"path"`
+	Steps       []manifest.Step        `yaml:"steps"`
 }
 type Config struct {
-	URL    string  `yaml:"url"`
-	Dark   bool    `yaml:"dark"`
-	Mobile bool    `yaml:"mobile"`
-	Routes []Route `yaml:"routes"`
+	UnsupportedPages map[string][]manifest.Unsupported `yaml:"unsupported_pages,omitempty"`
+	URL              string                            `yaml:"url"`
+	Dark             bool                              `yaml:"dark"`
+	Mobile           bool                              `yaml:"mobile"`
+	Routes           []Route                           `yaml:"routes"`
 }
 
 const instructions = `Design additional functional UI tests for this form and the user's intent. Return a JSON object {"scenarios":[{"name":"short-ascii-slug","route":"page name","steps":[{"target":"exact target key","action":"one of its allowed actions","value":"synthetic input if needed"}]}]}. Use only listed routes and targets. Read the labels, constraints, step order and existing rule_scenarios. Exercise plausible user journeys such as changing a prior answer, retrying after a boundary error, or opening and cancelling a modal midway. Include an observable assertion after each meaningful transition. Each scenario starts on a fresh visit. Do not duplicate existing scenarios. Use only fictional data. Do not submit a form or confirm an action.`
 
 func Build(routes []manifest.Route, intent string) Context {
+	return BuildWithActionSuccess(routes, intent, false)
+}
+
+func BuildWithActionSuccess(routes []manifest.Route, intent string, includeSuccess bool) Context {
 	ctx := Context{Instructions: instructions, Intent: intent}
 	for _, r := range routes {
-		if len(r.FieldValidation) == 0 && r.Form == nil {
+		if len(r.FieldValidation) == 0 && r.Form == nil && len(r.Unsupported) == 0 {
 			continue
 		}
-		p, scenarios := buildPage(r)
+		p, scenarios := buildPage(r, includeSuccess)
 		ctx.Pages = append(ctx.Pages, p)
 		ctx.Rules = append(ctx.Rules, scenarios...)
 	}
@@ -175,7 +200,8 @@ func observedMove(p *Page, st manifest.Step) Move {
 	return Move{Action: st.Action, Target: id, Value: st.Value}
 }
 
-func buildPage(r manifest.Route) (Page, []Scenario) {
+func buildPage(r manifest.Route, includeSuccess bool) (Page, []Scenario) {
+	r.FieldValidation = slices.Clone(r.FieldValidation)
 	if r.FormSchema != nil {
 		rules := r.FormSchema.FieldRules()
 		for field, extra := range r.FormRules {
@@ -201,24 +227,48 @@ func buildPage(r manifest.Route) (Page, []Scenario) {
 		f.Rules = append(append([]string(nil), f.Rules...), r.FormRules[binding]...)
 		r.FieldValidation[index] = f
 		fields[f.Field] = f
+		for name, cs := range map[string]manifest.Conditions{"visible_when": f.VisibleWhen, "required_when": f.RequiredWhen, "disabled_when": f.DisabledWhen} {
+			if len(cs) == 0 {
+				continue
+			}
+			if p.FieldConditions == nil {
+				p.FieldConditions = make(map[string]map[string]manifest.Conditions)
+			}
+			if p.FieldConditions[f.Field] == nil {
+				p.FieldConditions[f.Field] = make(map[string]manifest.Conditions)
+			}
+			p.FieldConditions[f.Field][name] = cs
+		}
 		sel := byID(f.ID, f.Selector)
 		if !f.Editable || sel == "" || sample(f) == "" {
-			p.Notes = append(p.Notes, "No automatic value for "+f.Field)
+			p.skip(f.Field, "No automatic text edit for this control")
 			continue
 		}
 		p.Targets[f.Field] = Target{Rules: f.Rules, Label: f.Label, Selector: sel, Sample: sample(f), Attributes: f.BrowserAttributes, Allowed: []string{"fill", "type", "backspace", "assert_value", "assert_valid", "assert_invalid", "wait_visible"}}
 	}
 	var modals []string
+	actions := map[string]manifest.FormAction{}
 	form := r.Form
 	if form == nil {
 		form = &manifest.Form{}
+	}
+	for _, u := range r.Unsupported {
+		p.skip(u.Field, u.Reason)
+	}
+	p.Paths = form.Paths
+	p.Actions = form.Actions
+	for _, u := range form.Unsupported {
+		p.skip(u.Field, u.Reason)
 	}
 	if form.Partial {
 		p.Notes = append(p.Notes, "Some dynamic components were unavailable")
 	}
 	for i, a := range form.Actions {
-		if !a.Modal || !a.CloseButton {
-			p.Notes = append(p.Notes, "Action has no verified open/close flow: "+a.Label)
+		if !a.Modal {
+			generateActionSuccess(&p, fmt.Sprintf("action.%d", i+1), a, includeSuccess, add)
+			if a.Success == nil {
+				p.skip(a.Name, "action has no declared successful outcome")
+			}
 			continue
 		}
 		open := a.Selector
@@ -236,11 +286,39 @@ func buildPage(r manifest.Route) (Page, []Scenario) {
 		key := fmt.Sprintf("action.%d", i+1)
 		p.Targets[key] = Target{Label: a.Label, Selector: open, Allowed: []string{"click", "wait_visible"}}
 		p.Targets[key+".dialog"] = Target{Label: a.Label, Selector: dialog, Allowed: []string{"wait_visible", "wait_hidden"}}
-		p.Targets[key+".close"] = Target{Label: "Close " + a.Label, Selector: close, Allowed: []string{"click"}}
+		if !a.CloseButton || close == "" {
+			p.skip(a.Name, "no cancel control")
+			generateActionSuccess(&p, key, a, includeSuccess, add)
+			continue
+		}
+		p.Targets[key+".close"] = Target{Label: "Close " + a.Label, Selector: close, Allowed: []string{"click"}, sideEffects: a.Cancel != nil && a.Cancel.SideEffects != nil && *a.Cancel.SideEffects}
+		if a.Cancel != nil && a.Cancel.Flash != nil && a.Cancel.FlashSelector == "" {
+			p.skip(a.Name, "cancel has no flash_selector")
+			generateActionSuccess(&p, key, a, includeSuccess, add)
+			continue
+		}
+		actions[key] = a
 		modals = append(modals, key)
 	}
 	roundtrip := func(key string) []Move {
-		return []Move{{"click", key, ""}, {"wait_visible", key + ".dialog", ""}, {"click", key + ".close", ""}, {"wait_hidden", key + ".dialog", ""}}
+		a := actions[key]
+		steps := []Move{}
+		expected := a.Cancel
+		if expected != nil && expected.KeepsFormValues != nil {
+			steps = append(steps, observedMove(&p, manifest.Step{Action: "remember_form_values", Selector: a.FormSelector}))
+		}
+		steps = append(steps, Move{"click", key, ""}, Move{"wait_visible", key + ".dialog", ""})
+		if expected != nil {
+			steps = append(steps, outcomeMarkers(&p, expected, a.FormSelector, false)...)
+		}
+		steps = append(steps, Move{"click", key + ".close", ""})
+		if expected == nil || expected.ClosesDialog == nil {
+			steps = append(steps, Move{"wait_hidden", key + ".dialog", ""})
+		}
+		if expected != nil {
+			steps = append(steps, outcomeAssertions(&p, expected, p.Targets[key+".dialog"].Selector, a.FormSelector)...)
+		}
+		return steps
 	}
 	// A prefix brings each field to its actual step before a scenario edits it.
 	prefixes := map[string][]Move{}
@@ -321,6 +399,7 @@ func buildPage(r manifest.Route) (Page, []Scenario) {
 			add(fmt.Sprintf("%s-step-%d-return", key, j+1), back)
 		}
 	}
+	wizardPrefixes := maps.Clone(prefixes)
 	if graph := form.Exploration; graph != nil {
 		p.Notes = append(p.Notes, graph.Notes...)
 		for id, path := range graph.Paths {
@@ -339,6 +418,37 @@ func buildPage(r manifest.Route) (Page, []Scenario) {
 			add(observed.Name, steps)
 		}
 	}
+	for field, path := range form.Paths {
+		moves, ok := pathMoves(&p, path)
+		if !ok {
+			prefixes[field] = nil
+			p.skip(field, "unsupported reveal path")
+			continue
+		}
+		// Adapter paths may include a tab inside a wizard. Use the wizard's
+		// validated field-filling prefix before the remaining navigation.
+		if previous := wizardPrefixes[field]; len(previous) > 0 {
+			var tail []Move
+			for i, step := range path {
+				next := false
+				for _, w := range form.Wizards {
+					if w.Next != "" && step.Selector == w.Next && step.Action == "click" {
+						next = true
+						break
+					}
+				}
+				if !next {
+					tail = append(tail, moves[i])
+				}
+			}
+			moves = append(append([]Move{}, previous...), tail...)
+		}
+		if len(moves) > 0 {
+			prefixes[field] = moves
+		}
+	}
+	conditionalScenarios(&p, r.FieldValidation, fields, prefixes, add)
+
 	for i, f := range r.FieldValidation {
 		t, ok := p.Targets[f.Field]
 		if !ok {
@@ -346,7 +456,7 @@ func buildPage(r manifest.Route) (Page, []Scenario) {
 		}
 		prefix, inWizard := prefixes[f.Field]
 		if inWizard && prefix == nil || !inWizard && f.Visible != nil && !*f.Visible {
-			p.Notes = append(p.Notes, "No observed path to "+f.Field)
+			p.skip(f.Field, "No observed path to "+f.Field)
 			continue
 		}
 		marker := t.Sample
@@ -382,10 +492,13 @@ func buildPage(r manifest.Route) (Page, []Scenario) {
 				continue
 			}
 			steps = append([]Move{{"wait_visible", f.Field, ""}, {"fill", f.Field, t.Sample}}, steps...)
-			steps = append(steps, Move{"assert_value", f.Field, t.Sample})
+			if actions[key].Cancel == nil || actions[key].Cancel.KeepsFormValues == nil || *actions[key].Cancel.KeepsFormValues {
+				steps = append(steps, Move{"assert_value", f.Field, t.Sample})
+			}
 			break
 		}
 		add(key+"-cancel", steps)
+		generateActionSuccess(&p, key, actions[key], includeSuccess, add)
 	}
 	return p, scenarios
 }
@@ -456,10 +569,11 @@ func (c Context) Compile(url string, extra []Scenario) (Config, error) {
 			return cfg, fmt.Errorf("unknown route or invalid/duplicate scenario name %q on %q", s.Name, s.Route)
 		}
 		used[s.Name] = true
-		route := Route{Name: s.Name, Path: page.Path}
+		route := Route{Name: s.Name, Path: page.Path, Unsupported: page.Unsupported}
 		observed := false
 		for _, m := range s.Steps {
 			t, ok := page.Targets[m.Target]
+			route.SideEffects = route.SideEffects || t.sideEffects
 			allowed := false
 			for _, a := range t.Allowed {
 				if a == m.Action {
@@ -491,6 +605,22 @@ func (c Context) Compile(url string, extra []Scenario) (Config, error) {
 			return cfg, fmt.Errorf("%s must end with an observable expectation", s.Name)
 		}
 		cfg.Routes = append(cfg.Routes, route)
+	}
+	covered := map[string]bool{}
+	for _, s := range c.Rules {
+		covered[s.Route] = true
+	}
+	for _, s := range extra {
+		covered[s.Route] = true
+	}
+	for _, p := range c.Pages {
+		if covered[p.Name] || len(p.Unsupported) == 0 {
+			continue
+		}
+		if cfg.UnsupportedPages == nil {
+			cfg.UnsupportedPages = map[string][]manifest.Unsupported{}
+		}
+		cfg.UnsupportedPages[p.Name] = p.Unsupported
 	}
 	if len(cfg.Routes) == 0 {
 		return cfg, fmt.Errorf("no executable scenarios discovered; inspect --context for coverage")

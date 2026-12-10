@@ -38,6 +38,9 @@ type Exploration struct {
 	Tried     int               `json:"transitions_tried"`
 }
 type Form struct {
+	Paths       map[string][]Step `json:"paths,omitempty"`
+	Unsupported []Unsupported     `json:"unsupported,omitempty"`
+
 	Exploration *Exploration `json:"-"`
 	Wizards     []Wizard     `json:"wizards,omitempty"`
 	Actions     []FormAction `json:"actions,omitempty"`
@@ -57,6 +60,11 @@ type WizardStep struct {
 	Fields   []string `json:"fields"`
 }
 type FormAction struct {
+	FormSelector    string         `json:"form_selector,omitempty"`
+	Cancel          *ActionOutcome `json:"cancel,omitempty"`
+	Success         *ActionOutcome `json:"success,omitempty"`
+	ConfirmSelector string         `json:"confirm_selector,omitempty"`
+
 	Selector    string `json:"selector,omitempty"`
 	Dialog      string `json:"dialog,omitempty"`
 	Close       string `json:"close,omitempty"`
@@ -67,6 +75,13 @@ type FormAction struct {
 	Handler     string `json:"handler"`
 }
 type FieldValidation struct {
+	VisibleWhen    Conditions `json:"visible_when,omitempty"`
+	RequiredWhen   Conditions `json:"required_when,omitempty"`
+	DisabledWhen   Conditions `json:"disabled_when,omitempty"`
+	Options        []string   `json:"options,omitempty"`
+	ReadOnly       bool       `json:"read_only,omitempty"`
+	AlwaysRequired bool       `json:"always_required,omitempty"`
+
 	Binding           string            `json:"binding,omitempty"`
 	Rules             []string          `json:"server_rules,omitempty"`
 	Visible           *bool             `json:"visible,omitempty"`
@@ -84,6 +99,8 @@ type FieldValidation struct {
 }
 
 type Route struct {
+	SideEffects     bool                `json:"side_effects,omitempty"`
+	Unsupported     []Unsupported       `json:"unsupported,omitempty"`
 	FormSchema      *ObjectSchema       `json:"form_schema,omitempty"`
 	DiscoverForm    bool                `json:"discover_form,omitempty"`
 	FormRules       map[string][]string `json:"form_rules,omitempty"`
@@ -103,17 +120,18 @@ type Route struct {
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
-	Position   string `yaml:"position,omitempty" json:"position,omitempty"`
-	Action     string `yaml:"action" json:"action"`                               // goto, click, right_click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, slow_network, block_network, clear_network, snap
-	Selector   string `yaml:"selector,omitempty" json:"selector,omitempty"`       // CSS selector (source for drag)
-	ToSelector string `yaml:"to_selector,omitempty" json:"to_selector,omitempty"` // Target CSS selector for drag
-	Label      string `yaml:"label,omitempty" json:"label,omitempty"`             // Form field label / aria-label / placeholder / name
-	Text       string `yaml:"text,omitempty" json:"text,omitempty"`               // Button/link visible text
-	Value      string `yaml:"value,omitempty" json:"value,omitempty"`             // Input value, JS expr, expected text, URL substring, key combo, or scroll target
-	Name       string `yaml:"name,omitempty" json:"name,omitempty"`               // Optional snapshot name for "snap"
-	DX         int    `yaml:"dx,omitempty" json:"dx,omitempty"`                   // Horizontal delta for drag/wheel
-	DY         int    `yaml:"dy,omitempty" json:"dy,omitempty"`                   // Vertical delta for drag/wheel
-	DurationMs int    `yaml:"duration_ms,omitempty" json:"duration_ms,omitempty"` // Duration for stays (default 500ms)
+	Request    *RequestMatch `json:"request,omitempty" yaml:"request,omitempty"`
+	Position   string        `yaml:"position,omitempty" json:"position,omitempty"`
+	Action     string        `yaml:"action" json:"action"`                               // goto, click, right_click, dblclick, fill, type, select, check, uncheck, submit, press, drag, wheel, scroll, wait_text, wait_selector, wait_fn, stays, eval, assert_eval, assert_text, assert_no_text, assert_selector, assert_url, assert_value, assert_invalid, assert_valid, assert_no_overflow, slow_network, block_network, clear_network, snap
+	Selector   string        `yaml:"selector,omitempty" json:"selector,omitempty"`       // CSS selector (source for drag)
+	ToSelector string        `yaml:"to_selector,omitempty" json:"to_selector,omitempty"` // Target CSS selector for drag
+	Label      string        `yaml:"label,omitempty" json:"label,omitempty"`             // Form field label / aria-label / placeholder / name
+	Text       string        `yaml:"text,omitempty" json:"text,omitempty"`               // Button/link visible text
+	Value      string        `yaml:"value,omitempty" json:"value,omitempty"`             // Input value, JS expr, expected text, URL substring, key combo, or scroll target
+	Name       string        `yaml:"name,omitempty" json:"name,omitempty"`               // Optional snapshot name for "snap"
+	DX         int           `yaml:"dx,omitempty" json:"dx,omitempty"`                   // Horizontal delta for drag/wheel
+	DY         int           `yaml:"dy,omitempty" json:"dy,omitempty"`                   // Vertical delta for drag/wheel
+	DurationMs int           `yaml:"duration_ms,omitempty" json:"duration_ms,omitempty"` // Duration for stays (default 500ms)
 }
 
 // Persona defines an authentication identity (headers/cookies) for role-based visual sweeps.

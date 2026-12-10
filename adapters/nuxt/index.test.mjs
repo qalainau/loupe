@@ -71,3 +71,13 @@ test('honors explicit route discovery options', () => {
   const manifest = buildNuxtManifest({ extraRoutes: [{ name: 'excluded', path: '/excluded', discover_form: false }] });
   assert.equal(manifest.routes.find(route => route.name === 'excluded').discover_form, false);
 });
+
+test('hashes declared form interactions and permission expectations', () => {
+  const build = (op) => buildNuxtManifest({
+    extraRoutes: [{ name: 'order', path: '/order' }],
+    formContracts: { '/order': { field_validation: [{ field: 'note', visible_when: { field: 'plan', op, value: 'paid' } }], expect_status: 200 } },
+  }).routes.find(route => route.name === 'order');
+  assert.equal(build('==').expect_status, 200);
+  assert.equal(build('==').field_validation[0].visible_when.field, 'plan');
+  assert.notEqual(build('==').hash, build('!=').hash);
+});

@@ -16,6 +16,7 @@ import (
 
 // File represents loupe.yaml / loupe.json project configuration.
 type File struct {
+	UnsupportedPages map[string][]manifest.Unsupported `yaml:"unsupported_pages,omitempty" json:"unsupported_pages,omitempty"`
 	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
@@ -105,6 +106,9 @@ type Cookie struct {
 
 // RouteEntry defines either a plain route path or a rich route with steps/assertions.
 type RouteEntry struct {
+	ExpectStatus    int                    `yaml:"expect_status" json:"expect_status,omitempty"`
+	SideEffects     bool                   `yaml:"side_effects" json:"side_effects,omitempty"`
+	Unsupported     []manifest.Unsupported `yaml:"unsupported" json:"unsupported,omitempty"`
 	Name            string          `yaml:"name" json:"name"`
 	Path            string          `yaml:"path" json:"path"`
 	ExpectComponent string          `yaml:"expect_component" json:"expect_component"`
@@ -291,6 +295,7 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	}
 	if !setFlags["routes"] && len(f.Routes) > 0 && len(opts.Routes) == 0 && len(opts.RouteSpecs) == 0 {
 		opts.RouteSpecs = routeEntriesToSpecs(f.Routes)
+		opts.UnsupportedPages = f.UnsupportedPages
 	}
 }
 
@@ -412,6 +417,9 @@ func routeEntriesToSpecs(entries []RouteEntry) []manifest.Route {
 			Name:            name,
 			Path:            r.Path,
 			ExpectComponent: r.ExpectComponent,
+			ExpectStatus:    r.ExpectStatus,
+			SideEffects:     r.SideEffects,
+			Unsupported:     r.Unsupported,
 			Steps:           r.Steps,
 		})
 	}
