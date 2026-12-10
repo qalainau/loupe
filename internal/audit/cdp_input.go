@@ -189,6 +189,7 @@ func dispatchKeyCombo(ctx context.Context, cl *cdp.Client, combo string) error {
 	}{
 		"Enter":      {"Enter", 13, "\r"},
 		"Escape":     {"Escape", 27, ""},
+		"End":        {"End", 35, ""},
 		"Tab":        {"Tab", 9, ""},
 		"Backspace":  {"Backspace", 8, ""},
 		"Delete":     {"Delete", 46, ""},

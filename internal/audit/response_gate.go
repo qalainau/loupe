@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 
 // A pair of response-stage events proves delivery order independently of UI text.
 type responseGate struct {
+	status, latestStatus                                                int
+	record                                                              bool
 	path, latestPath, method, origin, id, oldNetworkID, latestNetworkID string
 	ready                                                               chan struct{}
 	oldDone, latestDone                                                 chan string
@@ -57,11 +60,11 @@ func (n *networkInterceptor) responseStep(ctx context.Context, cl *cdp.Client, s
 	g := n.gate
 	losing := n.loss != nil
 	n.mu.Unlock()
-	if st.Action == "hold_response" {
-		if g != nil || losing || st.Request == nil || !strings.HasPrefix(st.Request.Path, "/") || (st.Value != "" && (!strings.HasPrefix(st.Value, "/") || st.Value == st.Request.Path)) {
+	if st.Action == "hold_response" || st.Action == "hold_record_response" {
+		if g != nil || losing || st.Request == nil || !strings.HasPrefix(st.Request.Path, "/") || (st.Value != "" && (!strings.HasPrefix(st.Value, "/") || st.Value == st.Request.Path && st.Action != "hold_record_response")) {
 			return fmt.Errorf("hold_response needs distinct exact request paths and a free gate")
 		}
-		g = &responseGate{path: st.Request.Path, latestPath: st.Value, method: st.Request.Method, ready: make(chan struct{}), oldDone: make(chan string, 1), latestDone: make(chan string, 1)}
+		g = &responseGate{record: st.Action == "hold_record_response", path: st.Request.Path, latestPath: st.Value, method: st.Request.Method, ready: make(chan struct{}), oldDone: make(chan string, 1), latestDone: make(chan string, 1)}
 		if g.method == "" {
 			g.method = "GET"
 		}
@@ -88,9 +91,32 @@ func (n *networkInterceptor) responseStep(ctx context.Context, cl *cdp.Client, s
 	if st.Action == "wait_held" {
 		return nil
 	}
+	if st.Action == "assert_response_status" {
+		want, e := strconv.Atoi(st.Value)
+		if st.Value == "2xx" {
+			if g.status < 200 || g.status >= 300 {
+				return fmt.Errorf("expected successful response, got HTTP %d", g.status)
+			}
+		} else if e != nil || want != g.status {
+			return fmt.Errorf("expected HTTP %s, got %d", st.Value, g.status)
+		}
+		if g.status >= 400 {
+			n.mu.Lock()
+			if n.expectedResponses == nil {
+				n.expectedResponses = map[string]bool{}
+			}
+			n.expectedResponses[g.oldNetworkID] = true
+			n.mu.Unlock()
+		}
+	} else if g.record && (g.status < 200 || g.status >= 300) {
+		return fmt.Errorf("expected successful held response, got HTTP %d", g.status)
+	}
 	if g.latestPath != "" {
 		if err := waitDelivery(ctx, g.latestDone, "newer response"); err != nil {
 			return err
+		}
+		if g.record && (g.latestStatus < 200 || g.latestStatus >= 300) {
+			return fmt.Errorf("replacement received HTTP %d", g.latestStatus)
 		}
 	}
 	_, err := cl.Call(ctx, "Fetch.continueRequest", map[string]any{"requestId": g.id})

@@ -59,5 +59,19 @@
       history_checks.push({link:selector(a),detail:a.getAttribute('data-loupe-detail')||'',reload:false});
     }
   }
-  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{wizards,actions,order_checks,tab_order,history_checks,outputs:outputs.map(selector)}};
+  const record_evidence=[], unsupported=[];
+  const rows=Array.from(document.querySelectorAll('tr,[role=row],[data-record-id],[data-row-key],[data-key]')).filter(e=>!e.closest('thead'));
+  const identities=['data-record-id','data-row-key','data-key','wire:key','id'];
+  const key=identities.find(k=>rows.length>1 && rows.every(e=>e.getAttribute(k)) && new Set(rows.map(e=>e.getAttribute(k))).size===rows.length);
+  if(rows.length>1&&!key)unsupported.push({field:'record identity',reason:'No unique stable key observed for these rows; record-specific edits unverified'});
+  if(key)for(const row of rows.slice(0,8))record_evidence.push(selector(row)+' '+key+'='+row.getAttribute(key));
+  for(const e of Array.from(document.querySelectorAll('button,[role=button],[role=menuitem],[aria-sort],[aria-keyshortcuts],input[type=file],output,[role=alert],[draggable=true]')).slice(0,100)){
+    const facts=[selector(e),e.localName,e.getAttribute('type'),e.getAttribute('aria-label'),e.getAttribute('aria-keyshortcuts'),e.getAttribute('wire:click'),e.getAttribute('data-action')];
+    if(e.matches('button,[role=menuitem]'))facts.push(e.textContent.trim().slice(0,80));
+    record_evidence.push(facts.filter(Boolean).join(' '));
+  }
+  let record_checks;
+  const declaration=document.querySelector('script[type="application/json"][data-loupe-record-checks]');
+  if(declaration)record_checks=JSON.parse(declaration.textContent);
+  return {name:'page',path:location.pathname+location.search+location.hash,field_validation:fields,form:{record_checks,record_evidence,unsupported,wizards,actions,order_checks,tab_order,history_checks,outputs:outputs.map(selector)}};
 })()

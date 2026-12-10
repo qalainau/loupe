@@ -10,6 +10,7 @@ import (
 
 // Compile declared outcomes into ordinary steps so the same journey can be minimized and replayed.
 func generateJourneys(p *Page, f *manifest.Form, paths map[string][]Move, writes bool, add func(string, []Move)) {
+	generateRecordChecks(p, f.RecordChecks, writes, add)
 	move := func(a, sel, v, tab string) Move {
 		return observedMove(p, manifest.Step{Action: a, Selector: sel, Value: v, Tab: tab})
 	}

@@ -157,6 +157,10 @@ func runSteps(
 	tabs := map[string]*journeyTab{"": primary}
 	ordered := []*journeyTab{primary}
 	settle := func() {
+		if netIntercept.recordGateActive() {
+			waitStable(ctx, cl, 40, 350)
+			return
+		}
 		if inflightCount != nil {
 			waitNetworkIdle(ctx, inflightCount, 80, 3500)
 		}
@@ -191,6 +195,18 @@ func runSteps(
 			continue
 		}
 		switch st.Action {
+		case "remember_records", "reveal_record", "assert_records":
+			err = active.recordFields(ctx, st)
+		case "assert_error_message", "require_record_keys", "require_unique", "assert_unique", "remember_record_order", "assert_record_order", "assert_attachments":
+			err = active.recordAssertion(ctx, st)
+		case "drag_cancel":
+			err = cancelRecordDrag(ctx, cl, st)
+		case "attach_image":
+			var cleanup func()
+			cleanup, err = attachTestImage(ctx, cl, st)
+			if cleanup != nil {
+				defer cleanup()
+			}
 		case "remember_value", "assert_original_value":
 			var current string
 			err = readJS(ctx, cl, fmt.Sprintf("String(document.querySelector(%s).value)", jsStr(st.Selector)), &current)
@@ -265,13 +281,13 @@ func runSteps(
 			}
 		case "require_visible", "require_new_values", "wait_output", "remember_output", "assert_same_output", "assert_output", "assert_focus", "ime_commit", "paste", "select_all":
 			err = workflowInput(ctx, cl, st, observations)
-		case "hold_response", "wait_held", "release_response":
+		case "assert_response_status", "hold_record_response", "hold_response", "wait_held", "release_response":
 			if netIntercept == nil {
 				err = fmt.Errorf("network interceptor unavailable")
 				break
 			}
 			err = netIntercept.responseStep(ctx, cl, st)
-			if err == nil && st.Action == "release_response" {
+			if err == nil && (st.Action == "release_response" || st.Action == "assert_response_status") {
 				settle()
 			}
 		case "mark_retry", "mark_requests", "assert_request", "assert_no_request", "assert_request_count", "mark_document", "assert_reloaded", "assert_same_document", "remember_form_values", "assert_form_values", "assert_form_changed":
@@ -609,7 +625,7 @@ func runSteps(
 			res.FaultApplied = applied
 		}
 		res.DurationMs = time.Since(t0).Milliseconds()
-		if err == errWorkflowPrecondition {
+		if err == errWorkflowPrecondition || err == errRecordIdentity || err == errDragUnobserved {
 			res.OK = false
 			res.Skipped = err.Error()
 			results = append(results, res)

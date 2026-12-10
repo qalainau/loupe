@@ -31,7 +31,112 @@ export interface LoupeActionOutcome {
   side_effects?: boolean;
 }
 
+export interface LoupeRecordChecks {
+  row_edits?: LoupeRowEdit[];
+  drag_cancels?: LoupeDragCancel[];
+  equivalent_actions?: LoupeEquivalentAction[];
+  validation_recoveries?: LoupeValidationRecovery[];
+  autosave_switches?: LoupeAutosaveSwitch[];
+  upload_races?: LoupeUploadRace[];
+}
+
+export interface LoupeRecordOperation {
+  action: string;
+  selector?: string;
+  value?: string;
+}
+
+export interface LoupeRowEdit {
+  viewport?: string;
+  rows: string;
+  key: string;
+  target: string;
+  neighbor: string;
+  field: string;
+  value: string;
+  before_edit: LoupeRecordOperation[];
+  save: string;
+  saved: string;
+  reopen: string;
+}
+
+export interface LoupeDragCancel {
+  active?: string;
+  rows: string;
+  key: string;
+  from: string;
+  to: string;
+  outside?: string;
+  scroll_container?: string;
+  probe: string;
+  probe_result: string;
+}
+
+export interface LoupeActionVariant {
+  name: string;
+  start: string;
+  steps: LoupeRecordOperation[];
+}
+
+export interface LoupeObservable {
+  selector: string;
+  before: string;
+  after: string;
+}
+
+export interface LoupeEquivalentAction {
+  variants: LoupeActionVariant[];
+  outputs: LoupeObservable[];
+}
+
+export interface LoupeRecordField {
+  selector: string;
+  value: string;
+}
+
+export interface LoupeValidationRecovery {
+  error_text?: string;
+  field: string;
+  invalid: string;
+  valid: string;
+  keep: LoupeRecordField[];
+  save: string;
+  error: string;
+  saved: string;
+  request: {method: string; path: string};
+  error_status: number;
+  reopen: string;
+  count: string;
+  before: number;
+  record: string;
+}
+
+export interface LoupeAutosaveSwitch {
+  field: string;
+  value: string;
+  other_value: string;
+  switch: string;
+  other_marker: string;
+  first: string;
+  second: string;
+  request: {method: string; path: string};
+}
+
+export interface LoupeUploadRace {
+  settled?: string;
+  input: string;
+  request: {method: string; path: string};
+  replacement_request?: string;
+  cancel?: string;
+  save: string;
+  saved: string;
+  reopen: string;
+  attachments: string;
+  name_attribute?: string;
+}
+
 export interface LoupeFormContract {
+  record_checks?: LoupeRecordChecks;
   retry_saves?: Array<{ edits: Array<{field: string; value: string}>; save: string; request: {method: string; path: string}; error: string; retry: string; saved: string; reopen: string; count: string; before: string }>;
   concurrent_edits?: Array<{first: {field: string; value: string}; second: {field: string; value: string}; save: string; saved: string; peer?: string; conflict?: string}>;
   history_checks?: Array<{edits?: Array<{field: string; value: string}>; link: string; detail?: string; scroll?: boolean; scroll_selector?: string; reload?: boolean}>;

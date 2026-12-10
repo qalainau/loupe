@@ -333,3 +333,28 @@ loupe replay --case issue.json --url URL --expect pass
 ```
 
 ローカル実行向けの任意オプション `--prepare EXE --allow-writes` を使うと、標準入力にフィクスチャ JSON、環境変数に `LOUPE_CASE_URL` が渡されます。信頼できるケースと準備スクリプトのみを、使い捨てアプリ上で実行してください。
+
+### レコード操作チェック（`form.record_checks` / `main`）
+
+`form.record_checks` は状態を持つ 6 種類のレコード操作を検証します。行単位の更新（`row_edits`）、ドラッグ中止時の復元（`drag_cancels`）、別操作でも同じ結果になることの確認（`equivalent_actions`）、バリデーション失敗からの復帰（`validation_recoveries`）、自動保存中の行切り替え（`autosave_switches`）、競合アップロード（`upload_races`）です。実行には行の安定 ID に加え、[testdata/recordflows/manifest.json](testdata/recordflows/manifest.json) のような宣言か根拠付きの AI プランが必要で、合否は常に CLI が判定します。`upload_races` では CLI が合成画像 `loupe-a.png` と `loupe-b.png` を自動生成するため、任意のローカル画像は不要です。
+
+使い捨てのデモサーバーを起動します。
+
+```sh
+go run ./testdata/recordflows --listen 127.0.0.1:8425
+```
+
+別の端末で生成・検証・カバレッジ確認を実行します。
+
+```sh
+loupe generate --url http://127.0.0.1:8425 --include-action-success --out records.yaml
+loupe check --config records.yaml --out .loupe/records
+loupe coverage --report .loupe/records/report.json
+```
+
+状態を引き継がないよう通常実行ごとに新しいサーバーを起動し、失敗検知を確かめるときは別の新しいサーバーに `--broken` を付けて使い分けます。宣言がないアプリではソースの文脈を出力し、エージェントが `record_plans` の `evidence` に引用を入れたプランを渡します。
+
+```sh
+loupe generate --url URL --include-action-success --source app.js --context
+loupe generate --url URL --include-action-success --source app.js --ai-plan plan.json --out records.yaml
+```

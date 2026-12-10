@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Duplicate a row</title>
+<h1>Duplicate a row</h1>
+<button id="toolbar">Duplicate selected row</button>
+<button id="source"><span id="original">Sample item</span></button>
+<div id="menu" role="menu" hidden><button id="duplicate" role="menuitem">Duplicate</button></div>
+<p>Copies <output id="count">{{len .}}</output></p>
+<p>Last copy <output id="result">{{range .}}{{.}}{{end}}</output></p>
+<script>
+const source = document.querySelector('#source');
+const menu = document.querySelector('#menu');
+const duplicate = async () => {
+    menu.hidden = true;
+    const reply = await fetch('/api' + location.pathname, {method:'POST'});
+    const copies = await reply.json();
+    document.querySelector('#count').value = String(copies.length);
+    document.querySelector('#result').value = copies[copies.length - 1];
+};
+document.querySelector('#toolbar').onclick = duplicate;
+source.oncontextmenu = e => { e.preventDefault(); menu.hidden = false; };
+document.querySelector('#duplicate').onclick = duplicate;
+source.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); duplicate(); } };
+</script>

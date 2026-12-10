@@ -292,3 +292,28 @@ loupe replay --case issue.json --url URL --expect pass
 ```
 
 An optional local `--prepare EXE --allow-writes` hook receives the fixture JSON on stdin and `LOUPE_CASE_URL` in the environment. Run only a trusted case and setup on a disposable app.
+
+### Record Flow Checks (`form.record_checks`, on `main`)
+
+`form.record_checks` verifies six stateful record flows: `row_edits` (scoped row updates), `drag_cancels` (aborted drag resets), `equivalent_actions` (matching outcomes across alternate UI paths), `validation_recoveries` (recovering from rejected input), `autosave_switches` (switching rows mid-autosave), and `upload_races` (competing uploads). Each check requires stable row IDs plus either explicit declarations—as in [testdata/recordflows/manifest.json](testdata/recordflows/manifest.json)—or an AI plan backed by source evidence, while pass/fail verdicts are always decided by the CLI. For `upload_races`, the CLI synthesizes `loupe-a.png` and `loupe-b.png` automatically, so no arbitrary local image files are needed.
+
+Start the disposable demo server:
+
+```sh
+go run ./testdata/recordflows --listen 127.0.0.1:8425
+```
+
+In another terminal, generate, check, and inspect coverage:
+
+```sh
+loupe generate --url http://127.0.0.1:8425 --include-action-success --out records.yaml
+loupe check --config records.yaml --out .loupe/records
+loupe coverage --report .loupe/records/report.json
+```
+
+Start a fresh server for each clean run, and pass `--broken` to a separate fresh server to verify failure detection. Without a manifest, export source context for your agent, have it put source quotes in `record_plans` `evidence`, and run with the plan:
+
+```sh
+loupe generate --url URL --include-action-success --source app.js --context
+loupe generate --url URL --include-action-success --source app.js --ai-plan plan.json --out records.yaml
+```

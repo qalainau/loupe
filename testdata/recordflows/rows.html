@@ -1,0 +1,60 @@
+<!doctype html><meta charset="utf-8"><title>Inventory rows</title>
+<script src="/mode.js"></script>
+<style>
+#viewport { width:300px; height:72px; overflow:auto }
+#rows { position:relative }
+.row { position:absolute; height:40px; left:0; right:0 }
+</style>
+<h1>Inventory rows</h1>
+<button id="sort">Reverse display order</button>
+<div id="viewport"><div id="rows"></div></div>
+<button id="save">Save edited row</button><output id="saved" hidden>Saved</output>
+<script>
+const values = {{.}};
+const originalOrder = Object.keys(values).sort();
+const display = [...originalOrder];
+const viewport = document.querySelector('#viewport');
+const rows = document.querySelector('#rows');
+rows.style.height = (display.length * 40) + 'px';
+let changed;
+function draw() {
+    const first = Math.floor(viewport.scrollTop / 40);
+    const limit = Math.min(display.length, Math.ceil((viewport.scrollTop + viewport.clientHeight) / 40));
+    rows.replaceChildren();
+    for (let i = first; i < limit; i++) {
+        const key = display[i];
+        const row = document.createElement('label');
+        row.className = 'row';
+        row.dataset.key = key;
+        row.style.top = (i * 40) + 'px';
+        row.textContent = 'Record ' + key + ' ';
+        const field = document.createElement('input');
+        field.className = 'label';
+        field.value = values[key];
+        row.append(field);
+        rows.append(row);
+    }
+}
+viewport.onscroll = draw;
+rows.oninput = event => {
+    changed = event.target.closest('.row').dataset.key;
+    values[changed] = event.target.value;
+};
+document.querySelector('#sort').onclick = () => {
+    display.reverse();
+    viewport.scrollTop = 0;
+    draw();
+};
+document.querySelector('#save').onclick = async () => {
+    if (!changed) return;
+    async function store(key) {
+        const body = new URLSearchParams({key, value:values[changed]});
+        await fetch('/api/rows', {method:'POST',body});
+    }
+    await store(changed);
+    // The faulty handler also flushes a stale array index left over from before sorting.
+    if (broken) await store(originalOrder[display.indexOf(changed)]);
+    document.querySelector('#saved').hidden = false;
+};
+draw();
+</script>

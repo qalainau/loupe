@@ -20,16 +20,17 @@ type netRule struct {
 
 // networkInterceptor manages CDP Fetch.requestPaused rules (slow / block / read-only) for a single tab.
 type networkInterceptor struct {
-	exactOrigin   string
-	loss          *responseLoss
-	gate          *responseGate
-	watching      bool
-	requestFilter *manifest.RequestMatch
-	observed      map[string]int
-	mu            sync.Mutex
-	enabled       bool
-	readOnly      bool
-	rules         []netRule
+	expectedResponses map[string]bool
+	exactOrigin       string
+	loss              *responseLoss
+	gate              *responseGate
+	watching          bool
+	requestFilter     *manifest.RequestMatch
+	observed          map[string]int
+	mu                sync.Mutex
+	enabled           bool
+	readOnly          bool
+	rules             []netRule
 }
 
 func (n *networkInterceptor) enableReadOnly(ctx context.Context, cl *cdp.Client) error {
@@ -114,6 +115,7 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 		}
 		gate := n.gate
 		if gate != nil && gate.id == "" && gate.matches(gate.path, p.Request.Method, p.Request.URL) {
+			gate.status = p.ResponseStatus
 			gate.id = p.RequestID
 			gate.oldNetworkID = p.NetworkID
 			close(gate.ready)
@@ -121,6 +123,7 @@ func (n *networkInterceptor) handlePaused(ctx context.Context, cl *cdp.Client, p
 			return
 		}
 		if gate != nil && gate.id != "" && gate.latestNetworkID == "" && gate.matches(gate.latestPath, p.Request.Method, p.Request.URL) {
+			gate.latestStatus = p.ResponseStatus
 			gate.latestNetworkID = p.NetworkID
 		}
 		n.mu.Unlock()
@@ -214,4 +217,18 @@ func (n *networkInterceptor) takeObservation(stop bool) map[string]int {
 	n.observed = make(map[string]int)
 	n.watching = !stop
 	return events
+}
+
+func (n *networkInterceptor) expectedResponse(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.expectedResponses[id]
+}
+func (n *networkInterceptor) recordGateActive() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.gate != nil && n.gate.record
 }

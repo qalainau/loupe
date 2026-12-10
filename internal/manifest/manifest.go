@@ -38,6 +38,8 @@ type Exploration struct {
 	Tried     int               `json:"transitions_tried"`
 }
 type Form struct {
+ RecordEvidence []string `json:"record_evidence,omitempty"`
+ RecordChecks *RecordChecks `json:"record_checks,omitempty"`
 	RetrySaves      []RetrySave       `json:"retry_saves,omitempty"`
 	ConcurrentEdits []ConcurrentEdit  `json:"concurrent_edits,omitempty"`
 	HistoryChecks   []HistoryCheck    `json:"history_checks,omitempty"`
@@ -130,6 +132,7 @@ type Route struct {
 
 // Step defines a lightweight browser interaction or assertion executed over CDP.
 type Step struct {
+ Record *RecordSelection `json:"record,omitempty" yaml:"record,omitempty"`
 	Outcome      string        `yaml:"outcome,omitempty" json:"outcome,omitempty"`
 	Tab          string        `yaml:"tab,omitempty" json:"tab,omitempty"`
 	Identity     string        `yaml:"identity,omitempty" json:"identity,omitempty"`

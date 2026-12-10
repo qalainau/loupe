@@ -25,7 +25,7 @@ type operationEvidence struct {
 
 func interaction(action string) bool {
 	switch action {
-	case "click", "right_click", "dblclick", "drag", "wheel", "scroll", "submit", "press", "fill", "type", "select", "check", "uncheck", "paste", "ime_commit", "history_back", "history_forward", "reload_page", "goto", "revisit", "select_all":
+	case "drag_cancel", "attach_image", "click", "right_click", "dblclick", "drag", "wheel", "scroll", "submit", "press", "fill", "type", "select", "check", "uncheck", "paste", "ime_commit", "history_back", "history_forward", "reload_page", "goto", "revisit", "select_all":
 		return true
 	}
 	return false

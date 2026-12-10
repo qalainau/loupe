@@ -1,0 +1,34 @@
+{
+  "version": "1",
+  "routes": [
+    {"name":"inventory","path":"/rows","form":{"record_checks":{"row_edits":[{
+      "viewport":"#viewport","rows":"#rows .row","key":"data-key","target":"A","neighbor":"B","field":".label","value":"Cedar",
+      "before_edit":[{"action":"click","selector":"#sort"}],"save":"#save","saved":"#saved","reopen":"/rows"
+    }]}}},
+    {"name":"tasks","path":"/drag","form":{"record_checks":{"drag_cancels":[{
+      "rows":"#scroll .task","key":"data-key","from":"#from","to":"#to","active":"#dragging","outside":"#outside",
+      "scroll_container":"#scroll","probe":"#probe","probe_result":"#probe-result"
+    }]}}},
+    {"name":"copies","path":"/copy/toolbar","form":{"record_checks":{"equivalent_actions":[{
+      "variants":[
+        {"name":"toolbar","start":"/copy/toolbar","steps":[{"action":"click","selector":"#toolbar"}]},
+        {"name":"menu","start":"/copy/menu","steps":[{"action":"right_click","selector":"#source"},{"action":"click","selector":"#duplicate"}]},
+        {"name":"keyboard","start":"/copy/keyboard","steps":[{"action":"press","selector":"#source","value":"Enter"}]}
+      ],
+      "outputs":[{"selector":"#count","before":"0","after":"1"},{"selector":"#original","before":"Sample item","after":"Sample item"},{"selector":"#result","before":"","after":"Sample item"}]
+    }]}}},
+    {"name":"dispatch","path":"/validation","form":{"record_checks":{"validation_recoveries":[{
+      "field":"#code","invalid":"QA-4","valid":"QA-42","keep":[{"selector":"#memo","value":"Keep note"}],
+      "save":"#save","error":"#error","error_text":"Use QA-42 for the test record","saved":"#saved","request":{"method":"POST","path":"/api/validation"},"error_status":422,
+      "reopen":"/validation","count":"#count","before":0,"record":"#record"
+    }]}}},
+    {"name":"drafts","path":"/autosave/first","form":{"record_checks":{"autosave_switches":[{
+      "field":"#note","value":"Revised A","other_value":"Draft B","switch":"#switch","other_marker":"#other",
+      "first":"/autosave/first","second":"/autosave/second","request":{"method":"POST","path":"/api/autosave/first"}
+    }]}}},
+    {"name":"files","path":"/upload/editor","form":{"record_checks":{"upload_races":[{
+      "input":"#file","request":{"method":"POST","path":"/api/upload"},"cancel":"#cancel",
+      "save":"#save","saved":"#saved","reopen":"/upload/editor","attachments":"#attachments .attachment","name_attribute":"data-name","settled":"#settled"
+    }]}}}
+  ]
+}

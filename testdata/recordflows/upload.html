@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Attachment editor</title>
+<script src="/mode.js"></script>
+<h1>Attachment editor</h1>
+<label>Choose an attachment <input type="file" id="file"></label>
+<button type="button" id="cancel">Cancel upload</button>
+<output id="preview">No attachment</output>
+<output id="status">Ready</output>
+<output id="settled" hidden>All uploads finished</output>
+<button id="save">Save attachments</button><output id="saved" hidden>Saved</output>
+<div id="attachments"></div>
+<script>
+const picker = document.querySelector('#file');
+const preview = document.querySelector('#preview');
+const progress = document.querySelector('#status');
+let currentName = '';
+// Each scenario owns a document in this tab; reopening it reads the same server-side record.
+const documentID = sessionStorage.recordID || (sessionStorage.recordID = crypto.randomUUID());
+const endpoint = '/api/attachments/' + documentID;
+function render(names) {
+    const items = (names || []).map(name => {
+        const span = document.createElement('span');
+        span.className = 'attachment';
+        span.dataset.name = name;
+        span.textContent = name;
+        return span;
+    });
+    document.querySelector('#attachments').replaceChildren(...items);
+}
+fetch(endpoint).then(r => r.json()).then(render);
+document.querySelector('#save').onclick = async () => {
+    await fetch(endpoint, {method:'POST', body:new URLSearchParams({name:currentName})});
+    document.querySelector('#saved').hidden = false;
+};
+let generation = 0;
+let pendingUploads = 0;
+picker.onchange = async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    const current = ++generation;
+    pendingUploads++;
+    const settled = document.querySelector('#settled');
+    settled.hidden = true;
+    const data = new FormData();
+    data.append('file', file);
+    progress.value = 'Uploading';
+    const reply = await fetch('/api/upload', {method: 'POST', body: data});
+    const result = await reply.json();
+    if (broken || current === generation) {
+        if (broken && current !== generation) {
+            await new Promise(resolve => setTimeout(resolve, 650));
+        }
+        currentName = result.name;
+        preview.value = result.name;
+        progress.value = 'Ready';
+    }
+    pendingUploads--;
+    settled.hidden = pendingUploads !== 0;
+};
+document.querySelector('#cancel').onclick = () => {
+    ++generation;
+    currentName = '';
+    picker.value = '';
+    preview.value = 'No attachment';
+    progress.value = 'Cancelled';
+};
+</script>

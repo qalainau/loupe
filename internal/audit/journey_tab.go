@@ -25,6 +25,7 @@ type journeyTab struct {
 	cleanup                      *manifest.Step
 	scroll                       map[string][2]float64
 	edited                       string
+	recordValues                 map[string]map[string]string
 	originalValues               map[string]string
 }
 

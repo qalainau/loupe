@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,6 +28,7 @@ type Target struct {
 	Attributes  map[string]string        `json:"attributes,omitempty"`
 }
 type Page struct {
+	RecordEvidence  []string                                  `json:"record_evidence,omitempty"`
 	FieldConditions map[string]map[string]manifest.Conditions `json:"field_conditions,omitempty"`
 	Paths           map[string][]manifest.Step                `json:"paths,omitempty"`
 	Unsupported     []manifest.Unsupported                    `json:"unsupported,omitempty"`
@@ -60,6 +61,7 @@ type Scenario struct {
 	Steps []Move `json:"steps"`
 }
 type Context struct {
+	RecordSchema  any               `json:"record_checks_schema,omitempty"`
 	SkippedRoutes []string          `json:"skipped_routes,omitempty"`
 	Sources       map[string]string `json:"sources,omitempty"`
 	Instructions  string            `json:"instructions"`
@@ -90,6 +92,11 @@ func Build(routes []manifest.Route, intent string) Context {
 
 func BuildWithActionSuccess(routes []manifest.Route, intent string, includeSuccess bool) Context {
 	ctx := Context{Instructions: instructions, Intent: intent}
+	if includeSuccess {
+		ctx.RecordSchema = recordShape(reflect.TypeOf(manifest.RecordChecks{}))
+		ctx.Instructions = strings.TrimSuffix(ctx.Instructions, " Do not submit a form or confirm an action.")
+		ctx.Instructions += " With --include-action-success you may additionally return record_plans: [{name,route,evidence:[literal snippets from this page record_evidence or supplied source],checks:{...}}]. Use record_checks_schema. Infer stable row identity, cancellation semantics, equivalent commands, server rejection and correction, stale autosave, upload replacement or cancellation only with evidence. Use distinct equivalent fixtures, explicit persisted observables, same-origin paths and synthetic values. Record operations support click, right_click, press, fill, select, scroll and visibility waits. Leave unsupported contracts out."
+	}
 	for _, r := range routes {
 		if len(r.FieldValidation) == 0 && r.Form == nil && len(r.Unsupported) == 0 {
 			continue
@@ -255,6 +262,7 @@ func buildPage(r manifest.Route, includeSuccess bool) (Page, []Scenario) {
 	for _, u := range r.Unsupported {
 		p.skip(u.Field, u.Reason)
 	}
+	p.RecordEvidence = form.RecordEvidence
 	p.Paths = form.Paths
 	p.Actions = form.Actions
 	for _, u := range form.Unsupported {
@@ -500,7 +508,7 @@ func buildPage(r manifest.Route, includeSuccess bool) (Page, []Scenario) {
 		add(key+"-cancel", steps)
 		generateActionSuccess(&p, key, actions[key], includeSuccess, add)
 	}
-	workflowScenarios(&p,r,form,prefixes,includeSuccess,add)
+	workflowScenarios(&p, r, form, prefixes, includeSuccess, add)
 	return p, scenarios
 }
 
@@ -540,19 +548,12 @@ func boundarySteps(f manifest.FieldValidation, attr string) ([]Move, bool) {
 }
 
 func DecodePlan(raw []byte) ([]Scenario, error) {
-	var p struct {
-		Scenarios []Scenario `json:"scenarios"`
-	}
-	d := json.NewDecoder(strings.NewReader(string(raw)))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&p); err != nil {
+	p, err := readPlan(raw)
+	if err != nil {
 		return nil, err
 	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return nil, fmt.Errorf("expected a single scenario JSON object")
-	}
-	if len(p.Scenarios) == 0 {
-		return nil, fmt.Errorf("AI plan has no scenarios")
+	if len(p.RecordPlans) > 0 {
+		return nil, fmt.Errorf("record plans need the generation context")
 	}
 	return p.Scenarios, nil
 }

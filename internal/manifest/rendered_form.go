@@ -6,6 +6,15 @@ func (r *Route) AttachRenderedForm(actual Route) {
 	r.Path = actual.Path
 	// Preserve declared workflow contracts while supplementing missing metadata from HTML.
 	if r.Form != nil && actual.Form != nil {
+		r.Form.RecordEvidence = append(r.Form.RecordEvidence, actual.Form.RecordEvidence...)
+		if r.Form.RecordChecks == nil {
+			r.Form.RecordChecks = actual.Form.RecordChecks
+		}
+		for _, u := range actual.Form.Unsupported {
+			if u.Field == "record identity" {
+				r.Form.Unsupported = append(r.Form.Unsupported, u)
+			}
+		}
 		if r.Form.HistoryChecks == nil {
 			r.Form.HistoryChecks = actual.Form.HistoryChecks
 		}

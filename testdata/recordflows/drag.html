@@ -1,0 +1,55 @@
+<!doctype html><meta charset="utf-8"><title>Reorder tasks</title>
+<style>
+#board { display:flex; align-items:center; gap:40px }
+#scroll { height:210px; width:320px; overflow:auto; border:1px solid; user-select:none; touch-action:none }
+.task { display:block; width:100%; height:48px }
+#outside { padding:45px; background:#eee }
+</style>
+<h1>Reorder tasks</h1>
+<div id="board"><div id="scroll">
+<button class="task" data-key="A" id="from">Estimate</button>
+<button class="task" data-key="B" id="to">Review</button>
+<button class="task" data-key="C">Schedule</button><button class="task" data-key="D">Confirm</button>
+<button class="task" data-key="E">Assign</button><button class="task" data-key="F">Build</button>
+<button class="task" data-key="G">Test</button><button class="task" data-key="H">Deliver</button>
+<button class="task" data-key="I">Archive</button>
+</div><div id="outside">Outside the list</div></div>
+<output id="dragging" hidden>Drag active</output>
+<button id="probe">Open task filters</button><output id="probe-result" hidden>Filters open</output>
+<script src="/mode.js"></script>
+<script>
+const list = document.querySelector('#scroll');
+const marker = document.querySelector('#dragging');
+let source, origin, moved = false, ended = false;
+list.onpointerdown = e => {
+    if (!e.isTrusted || e.button !== 0 || !e.target.matches('.task')) return;
+    source = e.target;
+    origin = [e.clientX, e.clientY];
+    moved = false;
+    source.setPointerCapture(e.pointerId);
+};
+list.onpointermove = e => {
+    if (!e.isTrusted || !source || !(e.buttons & 1)) return;
+    if (Math.hypot(e.clientX - origin[0], e.clientY - origin[1]) < 4 && !moved) return;
+    moved = true;
+    marker.hidden = false;
+    const bounds = list.getBoundingClientRect();
+    if (e.clientX >= bounds.left && e.clientX < bounds.right && e.clientY >= bounds.bottom - 15 && e.clientY <= bounds.bottom + 1) list.scrollTop += 32;
+};
+function end(commit, destination) {
+    if (!source || !moved) return;
+    ended = true;
+    marker.hidden = true;
+    if (commit && destination && destination !== source) destination.after(source);
+    if (!commit && broken) list.append(source);
+    source = null;
+}
+list.onpointerup = e => {
+    const row = document.elementFromPoint(e.clientX, e.clientY)?.closest('.task');
+    end(Boolean(row), row);
+};
+document.onkeydown = e => { if (e.isTrusted && e.key === 'Escape') end(false); };
+document.querySelector('#probe').onclick = () => {
+    if (ended && marker.hidden) document.querySelector('#probe-result').hidden = false;
+};
+</script>

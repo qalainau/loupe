@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>Record validation</title>
+<h1>Create a dispatch record</h1>
+<form id="entry">
+<label>Reference <input id="code"></label>
+<label>Notes <input id="memo"></label>
+<button id="save">Save</button>
+</form>
+<p id="error" role="alert" hidden></p><output id="saved" hidden>Saved</output>
+<p>Records <output id="count">{{.Count}}</output></p>
+<p>Latest reference <output id="record">{{.Last.Code}}</output></p>
+<script>
+document.querySelector('#entry').onsubmit = async e => {
+    e.preventDefault();
+    const body = new URLSearchParams({code: document.querySelector('#code').value, memo: document.querySelector('#memo').value});
+    const resp = await fetch('/api/validation', {method:'POST',body});
+    const error = document.querySelector('#error');
+    error.hidden = resp.ok;
+    document.querySelector('#saved').hidden = !resp.ok;
+    if (!resp.ok) error.textContent = await resp.text();
+};
+</script>

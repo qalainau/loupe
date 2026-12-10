@@ -304,7 +304,7 @@ func runMinimize(args []string) error {
 	protected := -1
 	for i, st := range r.Steps[:sig.index+1] {
 		switch st.Action {
-		case "arm_cleanup", "confirm_cleanup", "require_visible", "require_new_values", "require_change":
+		case "arm_cleanup", "confirm_cleanup", "require_visible", "require_new_values", "require_change", "remember_records", "remember_record_order":
 			protected = i
 		}
 	}

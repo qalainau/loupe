@@ -1266,7 +1266,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 							durMs = time.Since(rt.started).Milliseconds()
 						}
 						if p.Response.Status >= 400 && !isFavicon404 {
-							httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
+							if !netIntercept.expectedResponse(p.RequestID){httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))}
 							netPending = append(netPending, pendingNetIssue{
 								reqID: p.RequestID,
 								entry: NetworkEntry{

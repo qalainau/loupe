@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Autosave record</title>
+<script src="/mode.js"></script>
+<h1>Autosave record</h1>
+<label>Note <input id="note" value="{{.Value}}"></label>
+<button id="switch">Open second record</button><output id="other" {{if ne .Key "second"}}hidden{{end}}>Editing second record</output>
+<script>
+const note = document.querySelector('#note');
+let active = {{.Key}};
+const store = async (key, value) => {
+    const reply = await fetch('/api/autosave/' + key, {method:'POST',body:new URLSearchParams({value})});
+    return reply.json();
+};
+note.oninput = async () => {
+    const key = active;
+    const value = await store(key, note.value);
+    if (key === active) note.value = value;
+    else if (broken) {
+        note.value = value;
+        await store(active, value);
+    }
+};
+document.querySelector('#switch').onclick = async () => {
+    active = 'second';
+    note.value = await (await fetch('/api/autosave/second')).json();
+    document.querySelector('#other').hidden = false;
+};
+</script>

@@ -125,8 +125,8 @@ func runGenerate(args []string) error {
 	}
 	c := generate.BuildWithActionSuccess(routes, *intent, *success)
 	c.SkippedRoutes = skipped
-	if len(sources) > 0 && !*brief && *provider == "" {
-		return fmt.Errorf("--source is used with --context or --ai-command")
+	if len(sources) > 0 && !*brief && *provider == "" && *plan == "" {
+		return fmt.Errorf("--source is used with --context, --ai-plan or --ai-command")
 	}
 	for _, path := range sources {
 		b, err := os.ReadFile(path)
@@ -163,7 +163,7 @@ func runGenerate(args []string) error {
 		if err != nil {
 			return err
 		}
-		extra, err = generate.DecodePlan(resp)
+		extra, err = c.PlanScenarios(resp, *success)
 		if err != nil {
 			return fmt.Errorf("invalid AI plan: %w", err)
 		}
