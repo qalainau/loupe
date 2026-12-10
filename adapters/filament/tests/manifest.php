@@ -90,6 +90,18 @@ namespace Filament {
     }
 }
 
+namespace Filament\Support\Colors {
+    if (! class_exists(Color::class)) {
+        // The shapes of Filament's Color::Amber and Color::Yellow (every shade 50..950 as a CSS colour string).
+        class Color
+        {
+            public const Amber = [50 => 'amber-50', 100 => 'amber-100', 200 => 'amber-200', 300 => 'amber-300', 400 => 'amber-400', 500 => 'amber-500', 600 => 'amber-600', 700 => 'amber-700', 800 => 'amber-800', 900 => 'amber-900', 950 => 'amber-950'];
+
+            public const Yellow = [50 => 'yellow-50', 100 => 'yellow-100', 200 => 'yellow-200', 300 => 'yellow-300', 400 => 'yellow-400', 500 => 'yellow-500', 600 => 'yellow-600', 700 => 'yellow-700', 800 => 'yellow-800', 900 => 'yellow-900', 950 => 'yellow-950'];
+        }
+    }
+}
+
 namespace Fake {
     use Illuminate\Database\Eloquent\Model;
 
@@ -238,6 +250,17 @@ namespace Fake {
         }
     }
 
+    /** A Filament without the Color class (or its palettes): the adapter emits no recolor. */
+    class NoColorBuilder extends TestBuilder
+    {
+        public string $colorClass = 'Missing\\Color';
+
+        protected function colorClass(): string
+        {
+            return $this->colorClass;
+        }
+    }
+
     class User
     {
         /** @param array<int, Model> $tenants */
@@ -366,6 +389,17 @@ namespace {
     }
     $b = new TestBuilder($tenantPanel);
     check(str_contains(skippedBy($b->build())['/audit/demo/{tenant}'], 'not signed in'), 'guest reason mentions sign-in');
+
+    // looks.contrast.recolor: Amber and Yellow from the installed Filament, every shade as --primary-<shade>.
+    $looks = (new TestBuilder($tenantPanel))->build()['looks'];
+    $recolor = $looks['contrast']['recolor'] ?? [];
+    check(array_column($recolor, 'name') === ['amber', 'yellow'], 'recolor palettes are amber and yellow');
+    check(count($recolor[0]['vars']) === 11 && $recolor[0]['vars']['--primary-600'] === 'amber-600' && $recolor[1]['vars']['--primary-50'] === 'yellow-50', 'each shade becomes --primary-<shade>');
+    check(($looks['contrast']['exclude'] ?? null) === ['.fi-ta-placeholder'], 'the contrast exclude list is kept next to recolor');
+    $none = new Fake\NoColorBuilder($tenantPanel);
+    check(! isset($none->build()['looks']['contrast']['recolor']), 'no Color class: no recolor is emitted');
+    $none->colorClass = Filament\Support\Colors\Color::class;
+    check(count($none->build()['looks']['contrast']['recolor']) === 2, 'the Color class is looked up through colorClass()');
 
     echo "FILAMENT_MANIFEST_OK\n";
 }

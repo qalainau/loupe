@@ -597,6 +597,9 @@ func runSteps(
 				err = netIntercept.clear(ctx, cl)
 			}
 
+		case "looks":
+			err = spec.looks.runLooksStep(ctx, cl, spec, st, spec.looksSteps)
+
 		case "snap":
 			snapName := st.Name
 			if snapName == "" {

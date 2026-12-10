@@ -49,7 +49,9 @@ type LooksFinding struct {
 	Key    string `json:"key,omitempty"`
 	// Variant is the variant name a contrast finding belongs to (`dark`, `narrow`, `desktop`, `desktop-<recolor name>`).
 	Variant string `json:"variant,omitempty"`
-	Known   bool   `json:"known"`
+	// Step is the label of the `looks` step that found it; the page part of its key is `<page>@<label>`.
+	Step  string `json:"step,omitempty"`
+	Known bool   `json:"known"`
 }
 
 // LooksTotal is the per-check count in the run summary.
@@ -482,19 +484,34 @@ func finalizeLooks(p *looksPlan, shots []ShotResult) (map[string]LooksTotal, []s
 	ran := map[string]bool{}
 	for i := range shots {
 		s := &shots[i]
-		if !s.looksRan {
+		if !s.looksRan && len(s.looksStepRan) == 0 {
 			continue
 		}
 		page, lang := looksPageOf(s.Spec), p.langOf(s.Spec)
-		ran[strings.Join([]string{page, lang, fmt.Sprint(s.Spec.Width)}, "|")] = true
-		for _, v := range s.contrastRan {
-			if p.axe != nil {
-				ran[strings.Join([]string{page, lang, v}, "|")] = true
+		if s.looksRan {
+			ran[strings.Join([]string{page, lang, fmt.Sprint(s.Spec.Width)}, "|")] = true
+			for _, v := range s.contrastRan {
+				if p.axe != nil {
+					ran[strings.Join([]string{page, lang, v}, "|")] = true
+				}
+			}
+		}
+		for label, variants := range s.looksStepRan {
+			stepPage := page + "@" + label
+			ran[strings.Join([]string{stepPage, lang, fmt.Sprint(s.Spec.Width)}, "|")] = true
+			for _, v := range variants {
+				if p.axe != nil {
+					ran[strings.Join([]string{stepPage, lang, v}, "|")] = true
+				}
 			}
 		}
 		for j := range s.Looks {
 			f := &s.Looks[j]
-			f.Key = p.keyOf(f, s.Spec, page, lang)
+			keyPage := page
+			if f.Step != "" {
+				keyPage = page + "@" + f.Step
+			}
+			f.Key = p.keyOf(f, s.Spec, keyPage, lang)
 			counts[f.Key]++
 		}
 	}
@@ -585,8 +602,18 @@ func ValidateLooks(l *manifest.Looks, views []Viewport) error {
 		if c.Min < 0 {
 			problems = append(problems, errors.New("looks.contrast.min must not be negative"))
 		}
-		if r := c.Recolor; r != nil && (strings.TrimSpace(r.Name) == "" || len(r.Vars) == 0) {
-			problems = append(problems, errors.New("looks.contrast.recolor needs a name and vars"))
+		seen := map[string]bool{}
+		for _, r := range c.Recolor {
+			name := strings.TrimSpace(r.Name)
+			switch {
+			case name == "" || len(r.Vars) == 0:
+				problems = append(problems, errors.New("looks.contrast.recolor needs a name and vars"))
+			case name == "as-is" || name == "dark":
+				problems = append(problems, fmt.Errorf("looks.contrast.recolor: %q is a reserved colour mode name", name))
+			case seen[name]:
+				problems = append(problems, fmt.Errorf("looks.contrast.recolor: duplicate name %q", name))
+			}
+			seen[name] = true
 		}
 	}
 	if s := l.SPA; s != nil && (s.Detect != "") != (s.Navigate != "") {

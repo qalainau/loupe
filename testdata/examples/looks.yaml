@@ -28,7 +28,9 @@ looks:
   contrast:                          # axe-core color-contrast in the scope (dark, narrow, desktop; default locale)
     min: 3                           # only ratios below this count
     exclude: ['.app-placeholder']
-    recolor: {name: amber, vars: {'--primary-600': '#d97706'}}   # second pass at desktop, recorded as desktop-amber
+    recolor:                         # one {name, vars} or a list; each is its own extra pass at desktop, recorded as desktop-<name>
+      - {name: amber, vars: {'--primary-600': '#d97706'}}
+      - {name: yellow, vars: {'--primary-600': '#ca8a04'}}
     # axe_baseline: looks-axe.json   # optional counts file: {"<variant> <page>": {"color-contrast": n}}
   modals:                            # routes written /orders#create open /orders?action=create
     param: action

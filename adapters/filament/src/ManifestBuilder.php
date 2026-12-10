@@ -195,6 +195,13 @@ class ManifestBuilder
             'text_selectors' => 'p, h1, h2, h3, h4, h5, h6, li, .prose, .fi-section-description, .fi-header-subheading',
         ];
 
+        // Palest primary-on-primary contrast depends on the palette: a chip with primary text on a light primary background
+        // is palest with Amber, white text on primary-600 with Yellow. Loupe runs one extra pass per palette.
+        $recolor = $this->recolorPalettes();
+        if ($recolor !== []) {
+            $looks['contrast']['recolor'] = $recolor;
+        }
+
         // Actions mounted from the URL (?action=name, ?tableAction=name) open in a `.fi-modal-window`. Only emitted when
         // this Filament has the `mountedFromUrl` guard: without it, opening ?action=save for an action that has no modal
         // runs the action (data changes), so Loupe must not open actions from the URL at all.
@@ -222,6 +229,48 @@ class ManifestBuilder
         }
 
         return $looks;
+    }
+
+    /**
+     * Filament's colour class whose Amber and Yellow palettes feed the recolor passes.
+     */
+    protected function colorClass(): string
+    {
+        return 'Filament\\Support\\Colors\\Color';
+    }
+
+    /**
+     * Recolor palettes for looks.contrast.recolor, built from the installed Filament: each shade 50..950 of
+     * Color::Amber and Color::Yellow becomes --primary-<shade>. A palette that is missing or incomplete is left out.
+     *
+     * @return array<int, array{name: string, vars: array<string, string>}>
+     */
+    protected function recolorPalettes(): array
+    {
+        $class = $this->colorClass();
+        if (! class_exists($class)) {
+            return [];
+        }
+        $palettes = [];
+        foreach (['amber' => 'Amber', 'yellow' => 'Yellow'] as $name => $constant) {
+            if (! defined("$class::$constant")) {
+                continue;
+            }
+            $shades = constant("$class::$constant");
+            if (! is_array($shades)) {
+                continue;
+            }
+            $vars = [];
+            foreach ([50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950] as $shade) {
+                if (! isset($shades[$shade]) || ! is_string($shades[$shade]) || $shades[$shade] === '') {
+                    continue 2;
+                }
+                $vars['--primary-' . $shade] = $shades[$shade];
+            }
+            $palettes[] = ['name' => $name, 'vars' => $vars];
+        }
+
+        return $palettes;
     }
 
     /**

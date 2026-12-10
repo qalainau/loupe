@@ -1,5 +1,6 @@
 // Contrast check. Evaluated as `(<this function>)(params)` after axe-core was injected into the page.
-// params: { scope, exclude, min, vars, allow }. `vars` (optional) are CSS custom properties set on :root for the run.
+// params: { scope, exclude, min, vars, allow, darkClass, settle }. `vars` (optional) are CSS custom properties set on :root for the run;
+// `darkClass` (optional) is added to <html> for the run; `settle` finishes running transitions before measuring even without either.
 // Returns { error } or { nodes: [{ selector, ratio, text }] }: only color-contrast nodes with 0 < ratio < min.
 async (params) => {
   if (typeof axe === 'undefined') return { error: 'axe-core is not loaded' };
@@ -15,12 +16,16 @@ async (params) => {
     await nextFrame();
   };
   const vars = Object.entries(params.vars || {});
+  const darkClass = params.darkClass || '';
+  const addDark = darkClass !== '' && !root.classList.contains(darkClass);
+  const changes = vars.length > 0 || addDark;
   const before = vars.map(([name]) => [name, root.style.getPropertyValue(name), root.style.getPropertyPriority(name)]);
   try {
-    if (vars.length) {
+    if (changes) {
       for (const [name, value] of vars) root.style.setProperty(name, value);
-      await settle();
+      if (addDark) root.classList.add(darkClass);
     }
+    if (changes || params.settle) await settle();
     const result = await axe.run(
       { include: [[params.scope]], exclude: (params.exclude || []).map((selector) => [selector]) },
       { resultTypes: ['violations'], runOnly: ['color-contrast'], iframes: false },
@@ -48,10 +53,11 @@ async (params) => {
   } catch (error) {
     return { error: String(error?.message || error) };
   } finally {
-    if (vars.length) {
+    if (changes) {
       for (const [name, value, priority] of before) {
         if (value) root.style.setProperty(name, value, priority); else root.style.removeProperty(name);
       }
+      if (addDark) root.classList.remove(darkClass);
       await settle();
     }
   }

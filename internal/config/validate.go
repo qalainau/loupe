@@ -84,9 +84,15 @@ func ValidateWithWarnings(explicit string) (string, []string, error) {
 			if r.Path == "" {
 				issues = append(issues, fmt.Errorf("%sroutes[%d].path is required", prefix, i))
 			}
+			labels := map[string]bool{}
 			for j, step := range r.Steps {
 				if !knownAction(step.Action) {
 					issues = append(issues, fmt.Errorf("%sroutes[%d].steps[%d].action: unknown action %q", prefix, i, j, step.Action))
+				}
+				if step.Action == "looks" {
+					if err := audit.ValidateLooksStep(step, labels); err != nil {
+						issues = append(issues, fmt.Errorf("%sroutes[%d].steps[%d]: %w", prefix, i, j, err))
+					}
 				}
 			}
 		}
@@ -129,7 +135,7 @@ func knownAction(action string) bool {
 		"wheel", "type", "press", "eval", "assert_eval", "wait_fn", "stays", "assert_invalid",
 		"assert_valid", "scroll", "wait_text", "wait_selector", "wait_visible", "wait_hidden", "assert_text", "assert_no_text",
 		"assert_selector", "assert_url", "assert_value", "assert_no_overflow", "slow_network",
-		"block_network", "clear_network", "snap":
+		"block_network", "clear_network", "snap", "looks":
 		return true
 	}
 	return false

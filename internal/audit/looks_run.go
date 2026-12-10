@@ -156,7 +156,12 @@ func (p *looksPlan) needsDarkProbe(spec ShotSpec) bool {
 
 // inspect runs the in-page checks on the settled page of one variant.
 func (p *looksPlan) inspect(ctx context.Context, cl *cdp.Client, spec ShotSpec, darkClassMissing bool) ([]LooksFinding, error) {
-	params, err := json.Marshal(p.params(spec, darkClassMissing))
+	return p.inspectWith(ctx, cl, p.params(spec, darkClassMissing))
+}
+
+// inspectWith runs looks_inspect.js with explicit params.
+func (p *looksPlan) inspectWith(ctx context.Context, cl *cdp.Client, values map[string]any) ([]LooksFinding, error) {
+	params, err := json.Marshal(values)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +219,7 @@ func (p *looksPlan) runLooks(ctx context.Context, cl *cdp.Client, spec ShotSpec,
 		}
 		return
 	}
-	res.Looks = found
+	res.Looks = append(res.Looks, found...)
 	res.looksRan = true
 	if checks := p.mediaChecks(spec); len(checks) > 0 {
 		media, err := p.runA11y(ctx, cl, spec, checks)

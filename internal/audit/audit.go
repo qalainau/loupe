@@ -137,6 +137,8 @@ type ShotSpec struct {
 	Variant          string                     `json:"variant,omitempty"` // viewport name this shot belongs to
 	Modal            string                     `json:"modal,omitempty"`   // action name of a looks modal shot (URL opens it through looks.modals.param)
 	skipViewports    bool
+	looks            *looksPlan    // the run's looks plan, for `looks` steps
+	looksSteps       *looksStepRun // collects what the `looks` steps of this shot found
 }
 
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
@@ -187,6 +189,7 @@ type ShotResult struct {
 	CookiesPath    string         `json:"cookies_path,omitempty"`
 	Looks          []LooksFinding `json:"looks,omitempty"`
 	looksRan       bool
+	looksStepRan   map[string][]string // label of each `looks` step that ran -> the colour variants it measured
 	contrastRan    []string   // variant names that ran axe (for the baseline of variants that ran)
 	modalActions   []string   // actions found by looks.modals.discover
 	modalNone      bool       // the modal action was dismissed without a modal (looks.modals.none_state)
@@ -1702,6 +1705,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		spec.tabs = &journeyTabs{browser: browser, opts: opts, spec: spec, headers: mergedHeaders}
 		defer spec.tabs.close()
 		spec.fault = opts.Fault
+		spec.looks, spec.looksSteps = opts.looks, &looksStepRun{}
 		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
 	}
@@ -1778,6 +1782,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		CookiesPath:    cookiesPath,
 		img:            decoded,
 	}
+	result.Looks, result.looksStepRan = spec.looksSteps.results()
 	if nonHTML {
 		return result, nil
 	}

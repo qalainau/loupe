@@ -45,7 +45,7 @@ func viewportSpecs(spec ShotSpec, views []Viewport) []ShotSpec {
 	}
 	checksOnly := true
 	for _, st := range spec.Steps {
-		if !(strings.HasPrefix(st.Action, "assert_") || strings.HasPrefix(st.Action, "wait_") || st.Action == "stays") {
+		if !(strings.HasPrefix(st.Action, "assert_") || strings.HasPrefix(st.Action, "wait_") || st.Action == "stays" || st.Action == "looks") {
 			checksOnly = false
 			break
 		}

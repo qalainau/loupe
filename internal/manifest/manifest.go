@@ -158,6 +158,11 @@ type Step struct {
 	DX           int           `yaml:"dx,omitempty" json:"dx,omitempty"`                   // Horizontal delta for drag/wheel
 	DY           int           `yaml:"dy,omitempty" json:"dy,omitempty"`                   // Vertical delta for drag/wheel
 	DurationMs   int           `yaml:"duration_ms,omitempty" json:"duration_ms,omitempty"` // Duration for stays (default 500ms)
+	// Colors lists the colour modes of a "looks" step: as-is, dark and the names of looks.contrast.recolor palettes
+	// (default: all of them). The step's Name is its label, Selector its scope.
+	Colors []string `yaml:"colors,omitempty" json:"colors,omitempty"`
+	// Covered turns the covered check of a "looks" step on or off (default: on, off inside an open modal).
+	Covered *bool `yaml:"covered,omitempty" json:"covered,omitempty"`
 }
 
 // Persona defines an authentication identity (headers/cookies) for role-based visual sweeps.

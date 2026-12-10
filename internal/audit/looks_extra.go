@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
+	"github.com/qalainau/loupe/internal/manifest"
 )
 
 //go:embed third_party/axe-core/axe.min.js
@@ -136,10 +137,25 @@ func (p *looksPlan) contrastApplies(spec ShotSpec) bool {
 	return spec.Modal == "" || spec.Dark
 }
 
-// recolorApplies says whether the second contrast pass (overridden CSS custom properties) runs: desktop, no modal.
-func (p *looksPlan) recolorApplies(spec ShotSpec) bool {
-	r := p.cfg.Contrast
-	return r != nil && r.Recolor != nil && r.Recolor.Name != "" && len(r.Recolor.Vars) > 0 && spec.Modal == "" && !spec.Dark && !spec.Mobile && variantName(spec) == "desktop"
+// recolorPalettes are the usable contrast.recolor palettes (a name and vars).
+func (p *looksPlan) recolorPalettes() []manifest.LooksRecolor {
+	var out []manifest.LooksRecolor
+	if c := p.cfg.Contrast; c != nil {
+		for _, r := range c.Recolor {
+			if r.Name != "" && len(r.Vars) > 0 {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// recolorsFor are the palettes whose extra contrast pass runs on a shot: desktop, no modal.
+func (p *looksPlan) recolorsFor(spec ShotSpec) []manifest.LooksRecolor {
+	if spec.Modal != "" || spec.Dark || spec.Mobile || variantName(spec) != "desktop" {
+		return nil
+	}
+	return p.recolorPalettes()
 }
 
 type contrastNode struct {
@@ -149,8 +165,13 @@ type contrastNode struct {
 }
 
 func (p *looksPlan) contrastPass(ctx context.Context, cl *cdp.Client, spec ShotSpec, vars map[string]string) ([]contrastNode, error) {
+	return p.contrastPassIn(ctx, cl, p.scopeFor(spec), looksPageOf(spec), vars, "", false)
+}
+
+// contrastPassIn runs the axe pass inside a scope with optional CSS variables and, for darkClass, the dark class on <html>.
+func (p *looksPlan) contrastPassIn(ctx context.Context, cl *cdp.Client, scope, page string, vars map[string]string, darkClass string, settle bool) ([]contrastNode, error) {
 	params, err := json.Marshal(map[string]any{
-		"scope": p.scopeFor(spec), "exclude": p.contrastExclude(), "min": p.contrastMin(), "vars": vars, "allow": p.allowFor(looksPageOf(spec)),
+		"scope": scope, "exclude": p.contrastExclude(), "min": p.contrastMin(), "vars": vars, "allow": p.allowFor(page), "darkClass": darkClass, "settle": settle,
 	})
 	if err != nil {
 		return nil, err
@@ -187,9 +208,9 @@ func (p *looksPlan) runContrast(ctx context.Context, cl *cdp.Client, spec ShotSp
 	}
 	name := variantName(spec)
 	res.contrastRan = append(res.contrastRan, name)
-	recolor := p.recolorApplies(spec)
-	if recolor {
-		res.contrastRan = append(res.contrastRan, name+"-"+p.cfg.Contrast.Recolor.Name)
+	recolors := p.recolorsFor(spec)
+	for _, r := range recolors {
+		res.contrastRan = append(res.contrastRan, name+"-"+r.Name)
 	}
 	if !present {
 		return
@@ -222,12 +243,11 @@ func (p *looksPlan) runContrast(ctx context.Context, cl *cdp.Client, spec ShotSp
 		return
 	}
 	add(nodes, name, "color-contrast")
-	if recolor {
-		r := p.cfg.Contrast.Recolor
+	for _, r := range recolors {
 		nodes, err := p.contrastPass(ctx, cl, spec, r.Vars)
 		if err != nil {
 			res.Issues = append(res.Issues, "looks contrast (recolor "+r.Name+") failed: "+err.Error())
-			return
+			continue
 		}
 		add(nodes, name+"-"+r.Name, "color-contrast@"+r.Name)
 	}

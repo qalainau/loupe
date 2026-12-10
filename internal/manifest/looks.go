@@ -1,5 +1,12 @@
 package manifest
 
+import (
+	"bytes"
+	"encoding/json"
+
+	"gopkg.in/yaml.v3"
+)
+
 // Looks configures the looks-level visual checks. The same shape is read from the `looks` object of a manifest
 // (adapter defaults) and from the `looks:` section of loupe.yaml (overrides, field by field).
 type Looks struct {
@@ -32,15 +39,53 @@ type Looks struct {
 type LooksContrast struct {
 	Min         float64       `json:"min,omitempty" yaml:"min,omitempty"`                   // only ratios below this count (default 3)
 	Exclude     []string      `json:"exclude,omitempty" yaml:"exclude,omitempty"`           // selectors axe does not look at
-	Recolor     *LooksRecolor `json:"recolor,omitempty" yaml:"recolor,omitempty"`           // second pass with CSS custom properties overridden
+	Recolor     LooksRecolors `json:"recolor,omitempty" yaml:"recolor,omitempty"`           // extra passes with CSS custom properties overridden (one palette or a list)
 	AxeBaseline string        `json:"axe_baseline,omitempty" yaml:"axe_baseline,omitempty"` // optional counts file in the {"<variant> <page>": {"color-contrast": n}} shape
 }
 
-// LooksRecolor is the second contrast pass at the desktop variant: Vars are set on :root, the result is recorded
+// LooksRecolor is one extra contrast pass at the desktop variant: Vars are set on :root, the result is recorded
 // under the variant name `desktop-<Name>`.
 type LooksRecolor struct {
 	Name string            `json:"name" yaml:"name"`
 	Vars map[string]string `json:"vars" yaml:"vars"`
+}
+
+// LooksRecolors is the list of recolor palettes. It reads either one {name, vars} object or a list of them.
+type LooksRecolors []LooksRecolor
+
+func (r *LooksRecolors) UnmarshalJSON(raw []byte) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '{' {
+		var one LooksRecolor
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return err
+		}
+		*r = LooksRecolors{one}
+		return nil
+	}
+	var list []LooksRecolor
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return err
+	}
+	*r = list
+	return nil
+}
+
+func (r *LooksRecolors) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		var one LooksRecolor
+		if err := node.Decode(&one); err != nil {
+			return err
+		}
+		*r = LooksRecolors{one}
+		return nil
+	}
+	var list []LooksRecolor
+	if err := node.Decode(&list); err != nil {
+		return err
+	}
+	*r = list
+	return nil
 }
 
 // LooksModals configures the `modals` check: routes written `path#actionName` open `path?<Param>=actionName`, routes

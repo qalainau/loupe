@@ -228,7 +228,7 @@ func TestContrastScopeExcludeAndRecolorThroughChrome(t *testing.T) {
 		Viewports:  []Viewport{{Name: "desktop", Width: 1280, Height: 800}, {Name: "dark", Width: 1440, Height: 900, Dark: true}, {Name: "narrow", Width: 390, Height: 844, Mobile: true}},
 		Looks: &manifest.Looks{
 			Scope: "#app", Checks: []string{"contrast"}, Baseline: filepath.Join(t.TempDir(), "none.json"),
-			Contrast: &manifest.LooksContrast{Exclude: []string{".skip"}, Recolor: &manifest.LooksRecolor{Name: "pale", Vars: map[string]string{"--c": "#ccc"}}},
+			Contrast: &manifest.LooksContrast{Exclude: []string{".skip"}, Recolor: manifest.LooksRecolors{{Name: "pale", Vars: map[string]string{"--c": "#ccc"}}}},
 		},
 	})
 	for _, name := range []string{"contrast-desktop", "contrast-dark", "contrast-narrow"} {
