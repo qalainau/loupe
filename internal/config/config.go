@@ -16,6 +16,8 @@ import (
 
 // File represents loupe.yaml / loupe.json project configuration.
 type File struct {
+	// Skip drops routes from the run on purpose; entries without a reason are ignored.
+	Skip []audit.SkipEntry `yaml:"skip,omitempty" json:"skip,omitempty"`
 	Peers map[string]PersonaEntry `yaml:"peers,omitempty" json:"peers,omitempty"`
 	UnsupportedPages map[string][]manifest.Unsupported `yaml:"unsupported_pages,omitempty" json:"unsupported_pages,omitempty"`
 	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
@@ -309,6 +311,7 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 			})
 		}
 	}
+	opts.Skip = audit.ValidSkips(f.Skip)
 	if !setFlags["routes"] && len(f.Routes) > 0 && len(opts.Routes) == 0 && len(opts.RouteSpecs) == 0 {
 		opts.RouteSpecs = routeEntriesToSpecs(f.Routes)
 		opts.UnsupportedPages = f.UnsupportedPages

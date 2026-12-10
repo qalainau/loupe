@@ -15,13 +15,20 @@ import (
 
 // Validate checks a file locally, without starting its command or visiting its URLs.
 func Validate(explicit string) (string, error) {
+	path, _, err := ValidateWithWarnings(explicit)
+	return path, err
+}
+
+// ValidateWithWarnings is Validate plus the problems that do not make the file invalid (for example a skip entry
+// without a reason, which is ignored at run time).
+func ValidateWithWarnings(explicit string) (string, []string, error) {
 	path := configPath(explicit)
 	if path == "" {
-		return "", errors.New("no loupe.yaml, loupe.yml or loupe.json found")
+		return "", nil, errors.New("no loupe.yaml, loupe.yml or loupe.json found")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return path, err
+		return path, nil, err
 	}
 	env := loadDotEnv(filepath.Join(filepath.Dir(path), ".env.loupe"))
 	var missing []string
@@ -41,7 +48,7 @@ func Validate(explicit string) (string, error) {
 
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(expanded), &doc); err != nil {
-		return path, fmt.Errorf("%s: %w", path, err)
+		return path, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	var issues []error
 	if len(missing) > 0 {
@@ -85,6 +92,15 @@ func Validate(explicit string) (string, error) {
 		}
 	}
 	validateRoutes("", cfg.Routes)
+	var warnings []string
+	for i, e := range cfg.Skip {
+		switch {
+		case strings.TrimSpace(e.Page) == "":
+			warnings = append(warnings, fmt.Sprintf("skip[%d].page is empty, so the entry is ignored", i))
+		case strings.TrimSpace(e.Reason) == "":
+			warnings = append(warnings, fmt.Sprintf("skip[%d] (%s) has no reason, so the entry is ignored", i, e.Page))
+		}
+	}
 	if err := audit.ValidateViewports(cfg.Viewports); err != nil {
 		issues = append(issues, err)
 	}
@@ -102,9 +118,9 @@ func Validate(explicit string) (string, error) {
 		}
 	}
 	if err := errors.Join(issues...); err != nil {
-		return path, fmt.Errorf("%s: %w", path, err)
+		return path, warnings, fmt.Errorf("%s: %w", path, err)
 	}
-	return path, nil
+	return path, warnings, nil
 }
 
 func knownAction(action string) bool {

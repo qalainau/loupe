@@ -19,8 +19,16 @@ type Manifest struct {
 	RTLSupported bool      `json:"rtl_supported,omitempty"`
 	AssetsHash   string    `json:"assets_hash,omitempty"`
 	Routes       []Route   `json:"routes"`
+	// SkippedRoutes lists pages the adapter found but could not turn into a visitable path.
+	SkippedRoutes []SkippedRoute `json:"skipped_routes,omitempty"`
 	Personas     []Persona `json:"personas,omitempty"`
 	Looks        *Looks    `json:"looks,omitempty"`
+}
+
+// SkippedRoute is a page the adapter left out of Routes, with the reason.
+type SkippedRoute struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 // Route describes one testable page and its expected UI contract.

@@ -33,6 +33,12 @@ class ManifestBuilder
         $prefix = '/' . ltrim((string) $this->panel->getPath(), '/');
         $prefix = rtrim($prefix, '/');
         $routes = [];
+        $skipped = [];
+        $seen = [];
+
+        // Panels with tenancy put the tenant between the panel path and every page.
+        $tenancy = $this->resolveTenancy();
+        $base = $prefix . $tenancy['segment'];
 
         // 1. Custom Pages & Dashboard
         foreach ($this->panel->getPages() as $pageClass) {
@@ -41,9 +47,19 @@ class ManifestBuilder
                     ? (string) $pageClass::getRoutePath($this->panel)
                     : (method_exists($pageClass, 'getSlug') ? '/' . ltrim((string) $pageClass::getSlug($this->panel), '/') : '/');
                 $trimmed = trim($routePath, '/');
-                $path = $trimmed === '' ? ($prefix === '' ? '/' : $prefix) : $prefix . '/' . $trimmed;
                 $isDashboard = $trimmed === '' || str_ends_with($pageClass, '\\Dashboard');
                 $name = $isDashboard ? 'dashboard' : $this->slugToName($trimmed);
+
+                $path = $this->resolvePath($base . ($trimmed === '' ? '' : '/' . $trimmed), $tenancy, [], $reason);
+                if ($path === null) {
+                    $this->addSkipped($skipped, $base . ($trimmed === '' ? '' : '/' . $trimmed), $reason);
+
+                    continue;
+                }
+                if (isset($seen[$path])) {
+                    continue;
+                }
+                $seen[$path] = true;
 
                 $routes[] = [
                     'name' => $name,
@@ -56,60 +72,81 @@ class ManifestBuilder
             }
         }
 
-        // 2. Filament v5 Resources (index, create, optional first-record view/edit)
+        // 2. Filament v5 Resources: every page the resource registers (index, create, view, edit and custom pages).
+        // Pages with {record} use the first record; any other route parameter cannot be filled, so it is listed in skipped_routes.
         foreach ($this->panel->getResources() as $resourceClass) {
             try {
                 $slug = (string) $resourceClass::getSlug($this->panel);
-                $basePath = $prefix . '/' . ltrim($slug, '/');
+                $basePath = $base . '/' . ltrim($slug, '/');
                 $pages = method_exists($resourceClass, 'getPages') ? $resourceClass::getPages() : [];
                 $hash = $this->hashResourceFiles($resourceClass, $pages);
                 $safe = $this->slugToName($slug);
 
-                $routes[] = [
-                    'name' => $safe . '-index',
-                    'path' => $basePath,
-                    'kind' => 'resource_index',
-                    'resource' => $slug,
-                    'hash' => $hash,
-                ];
-
-                if (isset($pages['create'])) {
-                    $validation = FieldValidation::inspect($pages['create']->getPage());
-                    $routes[] = [
-                        'name' => $safe . '-create',
-                        'path' => $basePath . '/create',
-                        'kind' => 'resource_create',
-                        'resource' => $slug,
-                        ...$validation,
-                        'hash' => $this->combineHash($hash, $validation),
-                    ];
+                // A resource that does not describe its pages still gets its index, as before.
+                $entries = [];
+                foreach ($pages === [] ? ['index' => null] : $pages as $key => $registration) {
+                    $routePath = is_object($registration) ? $this->registrationPath($registration) : null;
+                    $routePath ??= self::DEFAULT_PAGE_PATHS[$key] ?? null;
+                    $entries[] = [(string) $key, $registration, $routePath];
                 }
 
-                if ($this->sampleFirstRecord && (isset($pages['view']) || isset($pages['edit']))) {
-                    $record = $this->firstRecord($resourceClass);
-                    $recordKey = $record?->getRouteKey();
-                    if ($recordKey !== null) {
-                        if (isset($pages['view'])) {
-                            $routes[] = [
-                                'name' => $safe . '-view',
-                                'path' => $basePath . '/' . $recordKey,
-                                'kind' => 'resource_view',
-                                'resource' => $slug,
-                                'hash' => $hash,
-                            ];
-                        }
-                        if (isset($pages['edit'])) {
-                            $validation = FieldValidation::inspect($pages['edit']->getPage(), $record);
-                            $routes[] = [
-                                'name' => $safe . '-edit',
-                                'path' => $basePath . '/' . $recordKey . '/edit',
-                                'kind' => 'resource_edit',
-                                'resource' => $slug,
-                                ...$validation,
-                                'hash' => $this->combineHash($hash, $validation),
-                            ];
+                $needsRecord = false;
+                foreach ($entries as [, , $routePath]) {
+                    $needsRecord = $needsRecord || ($routePath !== null && str_contains($routePath, '{record}'));
+                }
+                $record = null;
+                $recordReason = 'route parameter {record} has no sample value';
+                if ($needsRecord) {
+                    if (! $this->sampleFirstRecord) {
+                        $recordReason .= ' (sampleFirstRecord is disabled)';
+                    } elseif ($tenancy['reason'] === null) {
+                        $record = $this->firstRecord($resourceClass, $tenancy['tenant']);
+                        if ($record?->getRouteKey() === null) {
+                            $record = null;
+                            $recordReason .= ' (the resource has no record to sample)';
                         }
                     }
+                }
+
+                foreach ($entries as [$key, $registration, $routePath]) {
+                    $pageName = $safe . '-' . $this->slugToName($key);
+                    if ($routePath === null) {
+                        $this->addSkipped($skipped, $basePath, "route path of page '$key' of resource $slug could not be read");
+
+                        continue;
+                    }
+                    $trimmed = trim($routePath, '/');
+                    $template = $basePath . ($trimmed === '' ? '' : '/' . $trimmed);
+                    $path = $this->resolvePath(
+                        $template,
+                        $tenancy,
+                        ['record' => $record !== null ? rawurlencode((string) $record->getRouteKey()) : null],
+                        $reason,
+                        ['record' => $recordReason],
+                    );
+                    if ($path === null) {
+                        $this->addSkipped($skipped, $template, $reason);
+
+                        continue;
+                    }
+                    if (isset($seen[$path])) {
+                        continue;
+                    }
+                    $seen[$path] = true;
+
+                    $route = [
+                        'name' => $pageName,
+                        'path' => $path,
+                        'kind' => self::RESOURCE_KINDS[$key] ?? 'resource_page',
+                        'resource' => $slug,
+                    ];
+                    if (($key === 'create' || $key === 'edit') && is_object($registration)) {
+                        $validation = FieldValidation::inspect($registration->getPage(), $key === 'edit' ? $record : null);
+                        $route = [...$route, ...$validation, 'hash' => $this->combineHash($hash, $validation)];
+                    } else {
+                        $route['hash'] = $hash;
+                    }
+                    $routes[] = $route;
                 }
             } catch (Throwable) {
                 continue;
@@ -128,6 +165,7 @@ class ManifestBuilder
             'rtl_supported' => $this->rtlSupported,
             'assets_hash' => $this->assetsHash(),
             'routes' => $routes,
+            'skipped_routes' => $skipped,
         ];
 
         if ($this->locales !== []) {
@@ -197,10 +235,172 @@ class ManifestBuilder
         }
     }
 
-    protected function firstRecord(string $resourceClass): ?\Illuminate\Database\Eloquent\Model
+    /** Route paths of the standard resource pages, used when a registration does not expose its path. */
+    protected const DEFAULT_PAGE_PATHS = [
+        'index' => '/',
+        'create' => '/create',
+        'view' => '/{record}',
+        'edit' => '/{record}/edit',
+    ];
+
+    protected const RESOURCE_KINDS = [
+        'index' => 'resource_index',
+        'create' => 'resource_create',
+        'view' => 'resource_view',
+        'edit' => 'resource_edit',
+    ];
+
+    /**
+     * The route path a resource page was registered with (`ListRecords::route('/actions')` gives '/actions').
+     * Filament keeps it only inside the registration's route closure, so it is read from there.
+     */
+    protected function registrationPath(object $registration): ?string
+    {
+        foreach (['getRoutePath', 'getPath'] as $getter) {
+            if (method_exists($registration, $getter)) {
+                $path = $registration->{$getter}();
+
+                return is_string($path) ? $path : null;
+            }
+        }
+        try {
+            $property = new \ReflectionProperty($registration, 'route');
+            $closure = $property->getValue($registration);
+            if ($closure instanceof \Closure) {
+                $path = (new \ReflectionFunction($closure))->getStaticVariables()['path'] ?? null;
+
+                return is_string($path) ? $path : null;
+            }
+        } catch (Throwable) {
+            // Falls through: the caller decides whether a default exists.
+        }
+
+        return null;
+    }
+
+    /**
+     * Fill {parameters} of a route path. Optional parameters ({name?}) are dropped. Returns null and sets $reason
+     * when a parameter has no value, so a path with a literal {…} is never emitted.
+     *
+     * @param  array<string, mixed>  $tenancy
+     * @param  array<string, ?string>  $values
+     * @param  array<string, string>  $reasons
+     */
+    protected function resolvePath(string $template, array $tenancy, array $values, ?string &$reason, array $reasons = []): ?string
+    {
+        $reason = null;
+        if ($tenancy['reason'] !== null) {
+            // The tenant segment was left as {tenant}: nothing can be requested.
+            $values['tenant'] = null;
+            $reasons['tenant'] = (string) $tenancy['reason'];
+        }
+        $template = (string) preg_replace('#/\{[^}/]+\?\}#', '', $template);
+        $path = preg_replace_callback('/\{([^}]+)\}/', function (array $m) use ($values, $reasons, &$reason): string {
+            $name = $m[1];
+            if (isset($values[$name])) {
+                return $values[$name];
+            }
+            $reason ??= $reasons[$name] ?? "route parameter {{$name}} has no sample value";
+
+            return $m[0];
+        }, $template);
+        if ($reason !== null) {
+            return null;
+        }
+
+        return $path === '' ? '/' : (string) $path;
+    }
+
+    /**
+     * @param  array<int, array{path: string, reason: string}>  $skipped
+     */
+    protected function addSkipped(array &$skipped, string $path, ?string $reason): void
+    {
+        $path = $path === '' ? '/' : $path;
+        foreach ($skipped as $s) {
+            if ($s['path'] === $path) {
+                return;
+            }
+        }
+        $skipped[] = ['path' => $path, 'reason' => (string) $reason];
+    }
+
+    /**
+     * The tenant path segment of a panel with tenancy, for the user of the manifest request.
+     * segment is '' without tenancy. When a tenant is needed but cannot be chosen, reason says why and the segment
+     * stays a literal /{tenant}, which resolvePath refuses (the page goes to skipped_routes).
+     *
+     * @return array{segment: string, tenant: ?\Illuminate\Database\Eloquent\Model, reason: ?string}
+     */
+    protected function resolveTenancy(): array
+    {
+        if (! $this->panel->hasTenancy()) {
+            return ['segment' => '', 'tenant' => null, 'reason' => null];
+        }
+        $unresolved = fn (string $why): array => ['segment' => '/{tenant}', 'tenant' => null, 'reason' => $why];
+
+        if (method_exists($this->panel, 'hasTenantDomain') && $this->panel->hasTenantDomain()) {
+            return $unresolved('route parameter {tenant} is a domain, which has no sample value');
+        }
+        $user = $this->currentUser();
+        if ($user === null) {
+            return $unresolved('route parameter {tenant} has no sample value (the manifest request is not signed in; set headers or cookies in the config so the manifest request is signed in)');
+        }
+        $tenant = null;
+        try {
+            if (method_exists($user, 'getDefaultTenant')) {
+                $tenant = $user->getDefaultTenant($this->panel);
+            }
+            if ($tenant === null && method_exists($user, 'getTenants')) {
+                $tenants = $user->getTenants($this->panel);
+                $tenants = $tenants instanceof \Illuminate\Support\Collection ? $tenants->all() : (array) $tenants;
+                $tenant = $tenants === [] ? null : reset($tenants);
+            }
+        } catch (Throwable) {
+            $tenant = null;
+        }
+        if ($tenant === null) {
+            return $unresolved('route parameter {tenant} has no sample value (the signed-in user has no tenant)');
+        }
+
+        $attribute = $this->panel->getTenantSlugAttribute();
+        $key = is_string($attribute) && $attribute !== '' ? $tenant->getAttributeValue($attribute) : $tenant->getRouteKey();
+        if ($key === null || $key === '') {
+            return $unresolved('route parameter {tenant} has no sample value (the tenant has no route key)');
+        }
+        $routePrefix = trim((string) $this->panel->getTenantRoutePrefix(), '/');
+
+        return [
+            'segment' => '/' . ($routePrefix === '' ? '' : $routePrefix . '/') . rawurlencode((string) $key),
+            'tenant' => $tenant,
+            'reason' => null,
+        ];
+    }
+
+    /** The user the manifest request is signed in as, or null for a guest. */
+    protected function currentUser(): mixed
+    {
+        try {
+            return \Filament\Facades\Filament::auth()->user();
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    protected function firstRecord(string $resourceClass, ?\Illuminate\Database\Eloquent\Model $tenant = null): ?\Illuminate\Database\Eloquent\Model
     {
         try {
             $modelClass = $resourceClass::getModel();
+            if ($tenant !== null && method_exists($resourceClass, 'getTenantOwnershipRelationshipName')) {
+                try {
+                    $scoped = $modelClass::query()->whereBelongsTo($tenant, $resourceClass::getTenantOwnershipRelationshipName())->first();
+                    if ($scoped !== null) {
+                        return $scoped;
+                    }
+                } catch (Throwable) {
+                    // The model is not owned by the tenant: fall back to any record.
+                }
+            }
 
             return $modelClass::query()->first();
         } catch (Throwable) {

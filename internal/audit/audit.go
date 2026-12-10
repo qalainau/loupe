@@ -24,6 +24,7 @@ import (
 
 // Options configures a Loupe visual check run.
 type Options struct {
+	Skip             []SkipEntry                       `json:"skip,omitempty"`
 	Peers            map[string]PersonaConfig          `json:"-"`
 	Fault            string                            `json:"-"`
 	SkipIngest       bool                              `json:"-"`
@@ -346,6 +347,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 
 	var skippedRoutes []manifest.Unsupported
 	filterReadOnly := func(routes []manifest.Route) []manifest.Route {
+		var skipped []manifest.Unsupported
+		routes, skipped = applySkips(routes, opts.Skip)
+		skippedRoutes = append(skippedRoutes, skipped...)
 		if !opts.ReadOnly {
 			return routes
 		}
@@ -400,6 +404,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			mode = "manifest"
 			framework = m.Framework
 			opts.looks = resolveLooks(opts, m)
+			for _, sr := range m.SkippedRoutes {
+				skippedRoutes = append(skippedRoutes, manifest.Unsupported{Field: sr.Path, Reason: sr.Reason})
+			}
 			m.Routes = filterReadOnly(m.Routes)
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
