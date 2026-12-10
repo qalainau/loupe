@@ -135,12 +135,9 @@ func Load(explicitPath string) (*File, string, error) {
 		return nil, "", err
 	}
 
-	// Expand ${VAR} references from process env and optional local .env.loupe (never committed).
+	// Expand ${VAR} references from process env and optional local .env.loupe (never committed). A bare $name is left alone.
 	dotEnv := loadDotEnv(filepath.Join(filepath.Dir(path), ".env.loupe"))
-	expanded := os.Expand(string(b), func(key string) string {
-		if key == "$" {
-			return "$"
-		}
+	expanded := expandEnv(string(b), func(key string) string {
 		if v, ok := os.LookupEnv(key); ok {
 			return v
 		}

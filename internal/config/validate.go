@@ -32,10 +32,7 @@ func ValidateWithWarnings(explicit string) (string, []string, error) {
 	}
 	env := loadDotEnv(filepath.Join(filepath.Dir(path), ".env.loupe"))
 	var missing []string
-	expanded := os.Expand(string(raw), func(key string) string {
-		if key == "$" {
-			return "$"
-		}
+	expanded := expandEnv(string(raw), func(key string) string {
 		if value, ok := os.LookupEnv(key); ok {
 			return value
 		}
