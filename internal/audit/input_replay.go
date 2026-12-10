@@ -57,7 +57,7 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 	if err != nil {
 		return err
 	}
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}

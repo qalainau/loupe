@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -143,8 +145,25 @@ func tryConnectDaemon() *Browser {
 	return &Browser{port: st.Port, userDir: st.UserDir, reused: true}
 }
 
+// StartupTimeout is how long Loupe waits for Chrome's DevTools endpoint after
+// starting it: 10 seconds, or LOUPE_CHROME_STARTUP_TIMEOUT (a Go duration such
+// as "30s", or whole seconds) on slow machines such as CI runners.
+func StartupTimeout() time.Duration {
+	v := strings.TrimSpace(os.Getenv("LOUPE_CHROME_STARTUP_TIMEOUT"))
+	if v == "" {
+		return 10 * time.Second
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return 10 * time.Second
+}
+
 func waitCDPReady(ctx context.Context, port int) error {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(StartupTimeout())
 	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(versionURL)
@@ -262,7 +281,7 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 		return nil, err
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(StartupTimeout())
 	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(versionURL)
@@ -428,6 +447,21 @@ type Client struct {
 }
 
 // Dial connects to a tab's WebSocketDebuggerURL.
+// DialPage connects to a page target and keeps it rendering while it is not the
+// foreground tab. Headless Chrome throttles background tabs: without focus
+// emulation, every tab but the last one opened stalls until the others finish,
+// so raising concurrency did not shorten a run.
+func DialPage(wsURL string) (*Client, error) {
+	cl, err := Dial(wsURL)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = cl.Call(ctx, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true})
+	return cl, nil
+}
+
 func Dial(wsURL string) (*Client, error) {
 	cfg, err := websocket.NewConfig(wsURL, "http://127.0.0.1/")
 	if err != nil {

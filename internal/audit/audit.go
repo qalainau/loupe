@@ -843,7 +843,7 @@ func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browse
 	}
 	defer browser.CloseTab(tab.ID)
 
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}
@@ -1098,7 +1098,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	}
 	defer browser.CloseTab(tab.ID)
 
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return ShotResult{}, err
 	}

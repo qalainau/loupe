@@ -47,7 +47,7 @@ func withFormPage(ctx context.Context, url string, opts Options, visit func(*cdp
 	if err != nil {
 		return err
 	}
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return err
 	}

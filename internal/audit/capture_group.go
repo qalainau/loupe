@@ -134,7 +134,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 	}
 	defer browser.CloseTab(tab.ID)
 
-	cl, err := cdp.Dial(tab.WebSocketDebuggerURL)
+	cl, err := cdp.DialPage(tab.WebSocketDebuggerURL)
 	if err != nil {
 		return failAll(err)
 	}
