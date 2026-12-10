@@ -89,15 +89,39 @@ for pair in "filament:loupe-filament" "laravel:loupe-laravel"; do
   echo "  ✓ Synced qalainau/${repo} @ ${TAG}"
 done
 
-# 6. Publish remaining registries (or print exact commands if env tokens are not set)
+# 6. Publish to npm / RubyGems / PyPI
+# Tokens come from the environment (UV_PUBLISH_TOKEN, GEM_HOST_API_KEY) or, when unset, from the macOS keychain
+# (account "loupe", services "pypi-token" and "rubygems-token"). They are passed to the tools through the environment
+# only, never on a command line or in the output. npm signs in through the browser: npm prints an
+# https://www.npmjs.com/auth/cli/... URL, and one sign-in covers both packages.
+keychain_token() {
+  if command -v security >/dev/null 2>&1; then
+    security find-generic-password -a loupe -s "$1" -w 2>/dev/null || true
+  fi
+}
+
 echo ""
-echo "==> Next: Publish to npm / RubyGems / PyPI"
-echo "  # npm (2FA prompt will appear if enabled):"
-echo "  (cd ${ROOT_DIR}/adapters/nextjs && npm publish)"
-echo "  (cd ${ROOT_DIR}/adapters/nuxt && npm publish)"
-echo ""
-echo "  # RubyGems:"
-echo "  GEM_HOST_API_KEY=\"rubygems_...\" gem push ${ROOT_DIR}/adapters/rails/loupe-rails-${VERSION}.gem"
-echo ""
-echo "  # PyPI:"
-echo "  uv publish --token \"pypi-...\" ${ROOT_DIR}/adapters/django/dist/*"
+echo "==> Publishing npm packages (open the URL npm prints to sign in)..."
+for dir in nextjs nuxt; do
+  (cd "adapters/$dir" && script -q /dev/null npm publish)
+done
+
+echo "==> Publishing RubyGems package..."
+GEM_TOKEN="${GEM_HOST_API_KEY:-$(keychain_token rubygems-token)}"
+if [[ -n "$GEM_TOKEN" ]]; then
+  GEM_HOST_API_KEY="$GEM_TOKEN" gem push "adapters/rails/loupe-rails-${VERSION}.gem"
+else
+  echo "  No RubyGems token (GEM_HOST_API_KEY or keychain loupe/rubygems-token). Run later:"
+  echo "  GEM_HOST_API_KEY=... gem push ${ROOT_DIR}/adapters/rails/loupe-rails-${VERSION}.gem"
+fi
+unset GEM_TOKEN
+
+echo "==> Publishing PyPI package..."
+PYPI_TOKEN="${UV_PUBLISH_TOKEN:-$(keychain_token pypi-token)}"
+if [[ -n "$PYPI_TOKEN" ]]; then
+  UV_PUBLISH_TOKEN="$PYPI_TOKEN" uv publish adapters/django/dist/*
+else
+  echo "  No PyPI token (UV_PUBLISH_TOKEN or keychain loupe/pypi-token). Run later:"
+  echo "  UV_PUBLISH_TOKEN=... uv publish ${ROOT_DIR}/adapters/django/dist/*"
+fi
+unset PYPI_TOKEN
