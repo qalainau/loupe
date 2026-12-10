@@ -61,4 +61,5 @@ it('passes Loupe visual audit across all admin screens', function () {
 - **本番安全**：デフォルトで `local` / `testing` 環境のみ有効（`APP_ENV=production` では自動で 404）
 - **自動発見**：`$panel->getResources()` と `$panel->getPages()` から一覧・作成・先頭レコードの詳細/編集ルートを自動列挙
 - **変更画面だけの `--affected` 実行**：各 Resource クラスと Pages クラスのファイルハッシュ＋ビルド済みアセットハッシュを自動計算
+- **モーダル内の検査（looks `modals`）**：入れてある Filament に `mountedFromUrl` の守り（`vendor/filament/actions/src/Concerns/InteractsWithActions.php`）があるときだけ、`modals`（`param: action`・`table_param: tableAction`・`scope: .fi-modal-window`・`discover: filament`・`none_state`）を出します。守りが無い Filament では、モーダルの無いアクションを URL から開くと実行されてデータが変わるので、`modals` は出しません。モーダルの無いアクション（書き出し・保存など）は FAIL にならず「モーダル無し」として数えます。
 - **マルチロール対応**：`LoupePlugin::make()->personas([...])` で複数権限のヘッダ/Cookie を定義可能

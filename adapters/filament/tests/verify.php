@@ -6,9 +6,11 @@ declare(strict_types=1);
 require __DIR__ . '/../src/Fingerprint.php';
 require __DIR__ . '/../src/DependencyHasher.php';
 require __DIR__ . '/../src/VendorTexts.php';
+require __DIR__ . '/../src/UrlActions.php';
 
 use Loupe\Filament\DependencyHasher;
 use Loupe\Filament\Fingerprint;
+use Loupe\Filament\UrlActions;
 use Loupe\Filament\VendorTexts;
 
 function check(bool $ok, string $what): void
@@ -137,5 +139,18 @@ check(in_array('创建 :label', $found['zh_CN'], true), 'zh_CN lang file is read
 check(in_array('拖放文件，或者 浏览', $found['zh_CN'], true), 'the FilePond label of the locale is read from file-upload.js');
 check(! isset($found['de']) && ! isset($found['zh_TW']), 'other locales and locales without matching strings are absent');
 check(VendorTexts::collect($root . '/nope', ['ja']) === [], 'a missing vendor directory gives nothing');
+
+// URL actions are opened only when Filament has the mountedFromUrl guard.
+check(UrlActions::sourceHasGuard('if (! $this->mountedFromUrl) { $this->unmountAction(); }'), 'source with mountedFromUrl is guarded');
+check(! UrlActions::sourceHasGuard('<?php trait T { public function mountAction() {} }'), 'source without mountedFromUrl is not guarded');
+file_put_contents($root . '/guarded.php', '<?php class LoupeGuarded { public bool $mountedFromUrl = false; }');
+file_put_contents($root . '/unguarded.php', '<?php class LoupeUnguarded { }');
+require $root . '/guarded.php';
+require $root . '/unguarded.php';
+check(UrlActions::detect('LoupeGuarded') === true, 'a class whose file has mountedFromUrl is guarded');
+check(UrlActions::detect('LoupeUnguarded') === false, 'a class whose file lacks mountedFromUrl is not guarded');
+check(UrlActions::detect('LoupeNoSuchClass') === false, 'a missing class is not guarded');
+check(UrlActions::modalsConfig() === null, 'without Filament installed no modals config is emitted');
+check(str_contains(UrlActions::noneState(), '{kind}') && str_contains(UrlActions::noneState(), 'hasDefaultTableActionMounted'), 'none_state has the kind placeholder and the table flag');
 
 echo "FILAMENT_ADAPTER_UNIT_OK\n";

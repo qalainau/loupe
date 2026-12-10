@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -322,15 +323,55 @@ func withQueryParam(rawURL, name, value string) string {
 	return u.String()
 }
 
-// splitModalRoutes takes the specs of routes written `path#actionName` out of the page list. They come back as base
-// specs that open `path?<param>=actionName`; every other spec is returned unchanged. Without a usable modals
-// configuration nothing is split when the check is off, and modal routes are dropped with a note when it is on.
+// modalTablePrefix marks a modal fragment that names a table action: `path#table:name` opens `path?<table_param>=name`.
+const modalTablePrefix = "table:"
+
+// modalURL is the URL that opens a modal fragment (`name` or `table:name`) on a page, or "" when the fragment needs a
+// table_param that is not configured.
+func (p *looksPlan) modalURL(base, fragment string) string {
+	if name, ok := strings.CutPrefix(fragment, modalTablePrefix); ok {
+		if p.cfg.Modals == nil || p.cfg.Modals.TableParam == "" || name == "" {
+			return ""
+		}
+		return withQueryParam(base, p.cfg.Modals.TableParam, name)
+	}
+	return withQueryParam(base, p.modalParam(), fragment)
+}
+
+// modalKind is the kind a fragment opens: "tableAction" for `table:name`, else "action".
+func modalKind(fragment string) string {
+	if strings.HasPrefix(fragment, modalTablePrefix) {
+		return "tableAction"
+	}
+	return "action"
+}
+
+// modalSkipped says whether modals.skip excludes a fragment. An entry matches the name with or without `table:`.
+func (p *looksPlan) modalSkipped(fragment string) bool {
+	if p == nil || p.cfg.Modals == nil {
+		return false
+	}
+	for _, s := range p.cfg.Modals.Skip {
+		if strings.TrimSpace(s.Reason) == "" || s.Action == "" {
+			continue
+		}
+		if s.Action == fragment || s.Action == strings.TrimPrefix(fragment, modalTablePrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitModalRoutes takes the specs of routes written `path#actionName` (or `path#table:actionName`) out of the page
+// list. They come back as base specs that open `path?<param>=actionName`; every other spec is returned unchanged.
+// Without a usable modals configuration nothing is split when the check is off, and modal routes are dropped with a
+// note when it is on. Actions in modals.skip are dropped silently.
 func (p *looksPlan) splitModalRoutes(specs []ShotSpec) (plain, modal []ShotSpec, notes []string) {
 	if p == nil || !p.on("modals") {
 		return specs, nil, nil
 	}
 	seen := map[string]bool{}
-	dropped := 0
+	dropped, droppedTable := 0, 0
 	for _, s := range specs {
 		base, fragment, ok := strings.Cut(s.URL, "#")
 		if !ok || !modalFragment.MatchString(fragment) {
@@ -341,12 +382,20 @@ func (p *looksPlan) splitModalRoutes(specs []ShotSpec) (plain, modal []ShotSpec,
 			dropped++
 			continue
 		}
+		if p.modalSkipped(fragment) {
+			continue
+		}
+		u := p.modalURL(base, fragment)
+		if u == "" {
+			droppedTable++
+			continue
+		}
 		key := s.Persona + "\x00" + s.URL
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		s.URL = withQueryParam(base, p.modalParam(), fragment)
+		s.URL = u
 		s.Modal = fragment
 		s.Steps = nil
 		s.Dark, s.Mobile, s.Touch, s.RTL, s.Media = false, false, false, false, nil
@@ -355,6 +404,9 @@ func (p *looksPlan) splitModalRoutes(specs []ShotSpec) (plain, modal []ShotSpec,
 	}
 	if dropped > 0 {
 		notes = append(notes, fmt.Sprintf("looks: %d modal route(s) (path#action) were skipped because looks.modals needs both param and scope", dropped))
+	}
+	if droppedTable > 0 {
+		notes = append(notes, fmt.Sprintf("looks: %d table action route(s) (path#table:action) were skipped because looks.modals needs table_param", droppedTable))
 	}
 	return plain, modal, notes
 }
@@ -389,13 +441,59 @@ func (p *looksPlan) discoverAttribute() string {
 	return "data-action"
 }
 
-// discoverActions reads the action names named by modals.discover elements on the page (outside any open modal).
-func (p *looksPlan) discoverActions(ctx context.Context, cl *cdp.Client) []string {
+// discoverFilament is the reserved modals.discover value for the Filament mountAction scan.
+const discoverFilament = "filament"
+
+// discovering says whether modal actions are discovered on the pages. The Filament scan opens actions it did not see
+// listed, so it needs none_state: without it a modal-less action could not be told from one that ran.
+func (p *looksPlan) discovering() bool {
 	if !p.modalsReady() || p.cfg.Modals.Discover == "" {
+		return false
+	}
+	return p.cfg.Modals.Discover != discoverFilament || p.cfg.Modals.NoneState != ""
+}
+
+// discoverRefusal is the run note for a Filament scan that is configured but not allowed to run.
+func (p *looksPlan) discoverRefusal() string {
+	if p.modalsReady() && p.cfg.Modals.Discover == discoverFilament && p.cfg.Modals.NoneState == "" {
+		return "looks: modals.discover filament was not run because looks.modals needs none_state (an action without a modal could execute)"
+	}
+	return ""
+}
+
+// filamentScanJS finds the Filament actions named by wire:click / x-on:click outside a modal. It keeps buttons with
+// exactly one mountAction('name') call and no arguments (page action) or only the context {table:true} (table action).
+// It returns `name` or `table:name`. %s is the modal scope selector as a JS string.
+const filamentScanJS = `(() => { try {
+  const decode = (raw) => { try { return JSON.parse(JSON.parse('"' + raw.replace(/"/g, '\\"') + '"')); } catch { return null; } };
+  const found = [];
+  for (const element of document.querySelectorAll('[wire\\:click], [x-on\\:click]')) {
+    if (element.closest('.fi-modal') || element.closest(%s)) continue;
+    const code = element.getAttribute('wire:click') || element.getAttribute('x-on:click') || '';
+    const match = code.match(/mountAction\('([A-Za-z0-9_.-]+)'(?:\s*,\s*(\{\}|\[\]))?(?:\s*,\s*JSON\.parse\('((?:[^'\\]|\\.)*)'\))?\s*\)/);
+    if (!match || (code.match(/mountAction\(/g) || []).length > 1) continue;
+    const context = match[3] === undefined ? {} : decode(match[3]);
+    if (!context || typeof context !== 'object') continue;
+    const keys = Object.keys(context);
+    if (keys.length === 0) found.push(match[1]);
+    else if (keys.length === 1 && context.table === true) found.push('table:' + match[1]);
+  }
+  return [...new Set(found)];
+} catch { return []; } })()`
+
+// discoverActions reads the action names found on the page (outside any open modal): by modals.discover elements and
+// their attribute, or with discover "filament" by the mountAction scan.
+func (p *looksPlan) discoverActions(ctx context.Context, cl *cdp.Client) []string {
+	if !p.discovering() {
 		return nil
 	}
-	expr := fmt.Sprintf(`(() => { try { return [...new Set([...document.querySelectorAll(%s)].filter((e) => !e.closest(%s)).map((e) => e.getAttribute(%s)).filter((v) => v && /^[A-Za-z0-9_.:-]+$/.test(v)))]; } catch { return []; } })()`,
-		jsStr(p.cfg.Modals.Discover), jsStr(p.modalScope()), jsStr(p.discoverAttribute()))
+	var expr string
+	if p.cfg.Modals.Discover == discoverFilament {
+		expr = fmt.Sprintf(filamentScanJS, jsStr(p.modalScope()))
+	} else {
+		expr = fmt.Sprintf(`(() => { try { return [...new Set([...document.querySelectorAll(%s)].filter((e) => !e.closest(%s)).map((e) => e.getAttribute(%s)).filter((v) => v && /^[A-Za-z0-9_.:-]+$/.test(v)))]; } catch { return []; } })()`,
+			jsStr(p.cfg.Modals.Discover), jsStr(p.modalScope()), jsStr(p.discoverAttribute()))
+	}
 	var names []string
 	if err := evalValue(ctx, cl, expr, false, 10*time.Second, &names); err != nil {
 		return nil
@@ -403,11 +501,17 @@ func (p *looksPlan) discoverActions(ctx context.Context, cl *cdp.Client) []strin
 	return names
 }
 
-// discoveredModalBases turns the actions found by modals.discover into base specs, skipping the ones already planned.
+// discoveredModalBases turns the actions found by modals.discover into base specs, skipping the ones already planned
+// and modals.skip. With the Filament scan an action is opened once (on the first page it is seen on); with a selector
+// it is opened once per page.
 func (p *looksPlan) discoveredModalBases(shots []ShotResult, planned []ShotSpec) []ShotSpec {
 	seen := map[string]bool{}
+	filament := p.cfg.Modals != nil && p.cfg.Modals.Discover == discoverFilament
 	for _, s := range planned {
 		if s.Modal != "" {
+			if filament {
+				seen[s.Persona+"\x00"+s.Modal] = true
+			}
 			seen[s.Persona+"\x00"+looksPageOf(s)] = true
 		}
 	}
@@ -417,9 +521,22 @@ func (p *looksPlan) discoveredModalBases(shots []ShotResult, planned []ShotSpec)
 			continue
 		}
 		for _, action := range shot.modalActions {
+			if !modalFragment.MatchString(action) || p.modalSkipped(action) {
+				continue
+			}
+			if filament && strings.TrimPrefix(action, modalTablePrefix) == "viewCode" {
+				continue
+			}
 			page := looksPage(shot.Spec.URL) + "#" + action
 			key := shot.Spec.Persona + "\x00" + page
+			if filament {
+				key = shot.Spec.Persona + "\x00" + action
+			}
 			if seen[key] {
+				continue
+			}
+			u := p.modalURL(shot.Spec.URL, action)
+			if u == "" {
 				continue
 			}
 			seen[key] = true
@@ -428,7 +545,7 @@ func (p *looksPlan) discoveredModalBases(shots []ShotResult, planned []ShotSpec)
 				name = shot.Spec.Persona + "-" + name
 			}
 			out = append(out, ShotSpec{
-				RouteName: shot.Spec.RouteName, Name: name, URL: withQueryParam(shot.Spec.URL, p.modalParam(), action), Width: 1440, Height: 900,
+				RouteName: shot.Spec.RouteName, Name: name, URL: u, Width: 1440, Height: 900,
 				WaitMs: shot.Spec.WaitMs, Persona: shot.Spec.Persona, BrowserContextID: shot.Spec.BrowserContextID,
 				ExtraHeaders: shot.Spec.ExtraHeaders, ExtraCookies: shot.Spec.ExtraCookies, Modal: action,
 			})
@@ -437,35 +554,85 @@ func (p *looksPlan) discoveredModalBases(shots []ShotResult, planned []ShotSpec)
 	return out
 }
 
-// waitModalOpen waits until the modal scope has a visible element.
-func (p *looksPlan) waitModalOpen(ctx context.Context, cl *cdp.Client, spec ShotSpec, within time.Duration) bool {
-	expr := fmt.Sprintf(`(() => { try { return [...document.querySelectorAll(%s)].some((e) => { const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return b.width > 0 && b.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; }); } catch { return false; } })()`, jsStr(p.modalScope()))
+// modalNoneTimeout is how long a modal action may stay undecided when none_state is configured.
+const modalNoneTimeout = 5 * time.Second
+
+// waitModalState polls until the modal scope is visible ("open"), none_state is true ("none") or the time is up (""). Without
+// none_state only "open" is possible.
+func (p *looksPlan) waitModalState(ctx context.Context, cl *cdp.Client, spec ShotSpec, within time.Duration) string {
+	none := "false"
+	if p.cfg.Modals != nil && p.cfg.Modals.NoneState != "" {
+		none = "(" + strings.ReplaceAll(p.cfg.Modals.NoneState, "{kind}", jsStr(modalKind(spec.Modal))) + ")"
+	}
+	expr := fmt.Sprintf(`(() => { try { if ([...document.querySelectorAll(%s)].some((e) => { const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return b.width > 0 && b.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; })) return 'open'; } catch {} try { if (%s) return 'none'; } catch {} return ''; })()`, jsStr(p.modalScope()), none)
 	deadline := time.Now().Add(within)
 	for {
-		var open bool
-		if err := evalValue(ctx, cl, expr, false, 5*time.Second, &open); err == nil && open {
-			return true
+		var state string
+		if err := evalValue(ctx, cl, expr, false, 5*time.Second, &state); err == nil && state != "" {
+			return state
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return false
+			return ""
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return ""
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
 
-// prepare runs before the audit and the screenshot of a shot. For a modal shot it waits for the modal to be visible and
-// returns the issue text when it never opens.
-func (p *looksPlan) prepare(ctx context.Context, cl *cdp.Client, spec ShotSpec) string {
+// modalNotes is the run note that tells how many modal actions opened and how many had no modal (none_state).
+func (p *looksPlan) modalNotes(shots []ShotResult) []string {
+	if p == nil || p.cfg.Modals == nil || p.cfg.Modals.NoneState == "" {
+		return nil
+	}
+	opened, none := map[string]bool{}, map[string]bool{}
+	for _, s := range shots {
+		if s.Spec.Modal == "" {
+			continue
+		}
+		page := looksPageOf(s.Spec)
+		if s.modalNone {
+			none[page] = true
+		} else if s.modalOpened {
+			opened[page] = true
+		}
+	}
+	if len(opened)+len(none) == 0 {
+		return nil
+	}
+	list := func(m map[string]bool) string {
+		names := make([]string, 0, len(m))
+		for k := range m {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		if len(names) > 20 {
+			names = append(names[:20], "...")
+		}
+		return strings.Join(names, ", ")
+	}
+	return []string{fmt.Sprintf("modals: opened %d (%s), no modal %d (%s)", len(opened), list(opened), len(none), list(none))}
+}
+
+// prepare runs before the audit and the screenshot of a shot. For a modal shot it waits for the modal to be visible (or,
+// with none_state, for the app to dismiss the action) and returns the issue text when neither happens, plus the state:
+// "open", "none" or "" (not a modal shot, or timed out).
+func (p *looksPlan) prepare(ctx context.Context, cl *cdp.Client, spec ShotSpec) (string, string) {
 	if p == nil || spec.Modal == "" {
-		return ""
+		return "", ""
 	}
-	if !p.waitModalOpen(ctx, cl, spec, 8*time.Second+time.Duration(spec.WaitMs)*time.Millisecond) {
-		return fmt.Sprintf("modal action %s did not open (no visible %s at %s)", spec.Modal, p.modalScope(), looksPage(spec.URL))
+	within := 8 * time.Second
+	if p.cfg.Modals != nil && p.cfg.Modals.NoneState != "" {
+		within = modalNoneTimeout
 	}
-	waitStable(ctx, cl, 40, 1500)
-	return ""
+	state := p.waitModalState(ctx, cl, spec, within+time.Duration(spec.WaitMs)*time.Millisecond)
+	if state == "" {
+		return fmt.Sprintf("modal action %s did not open (no visible %s at %s)", spec.Modal, p.modalScope(), looksPage(spec.URL)), ""
+	}
+	if state == "open" {
+		waitStable(ctx, cl, 40, 1500)
+	}
+	return "", state
 }

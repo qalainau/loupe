@@ -229,7 +229,7 @@ func (p *looksPlan) runLooks(ctx context.Context, cl *cdp.Client, spec ShotSpec,
 	if p.on("spa") && spec.Modal == "" && spec.Lang == "" {
 		res.spa = p.spaCounts(ctx, cl, spec)
 	}
-	if spec.Modal == "" && spec.Lang == "" && p.cfg.Modals != nil && p.cfg.Modals.Discover != "" {
+	if spec.Modal == "" && spec.Lang == "" && p.discovering() {
 		res.modalActions = p.discoverActions(ctx, cl)
 	}
 	if p.contrastApplies(spec) {
