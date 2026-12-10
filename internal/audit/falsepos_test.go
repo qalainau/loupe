@@ -23,6 +23,10 @@ func falsePosServer() *httptest.Server {
 			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<img src="" class="editor" width="0" height="0"><img src="" style="display:none"><img src="/missing.png" style="display:none"></body></html>`)
 		case "/images-broken":
 			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<img src="" class="editor"><img src="/missing.png" width="40" height="40" alt="x"></body></html>`)
+		case "/loading-prose":
+			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<p>20 万件の売上を、地域・州ごと、年ごとに集計しています。ピボットの基本の操作を試すページです。</p></body></html>`)
+		case "/loading-stuck":
+			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<div class="spinner">読み込み中…</div></body></html>`)
 		case "/missing.png":
 			http.NotFound(w, r)
 		case "/clip-sr":
@@ -106,6 +110,19 @@ func TestBrokenImagesIgnorePlaceholdersThroughChrome(t *testing.T) {
 	}
 	if n := shotNamed(t, rep, "bad").Audit.BrokenImages; n != 1 {
 		t.Fatalf("one visible image with a missing file must count, got %d", n)
+	}
+}
+
+func TestStuckLoadingIgnoresProseThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	srv := falsePosServer()
+	defer srv.Close()
+	rep := runLooksPages(t, Options{BaseURL: srv.URL, RouteSpecs: []manifest.Route{{Name: "prose", Path: "/loading-prose"}, {Name: "stuck", Path: "/loading-stuck"}}})
+	if shotNamed(t, rep, "prose").Audit.StuckLoading {
+		t.Fatal("a sentence that contains 集計しています is not a loading indicator")
+	}
+	if !shotNamed(t, rep, "stuck").Audit.StuckLoading {
+		t.Fatal("a visible 読み込み中… must still count")
 	}
 }
 

@@ -1305,7 +1305,10 @@ const auditJS = `((cfg) => {
     const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
-      if (!loadRe.test(node.nodeValue || '')) continue;
+      // Only a short indicator counts ("読み込み中…", "Loading..."). A sentence that merely contains the word
+      // ("年ごとに集計しています。") is page prose, not a spinner.
+      const value = (node.nodeValue || '').trim();
+      if (!loadRe.test(value) || value.length > 24) continue;
       const el = node.parentElement;
       if (!el) continue;
       const r = el.getBoundingClientRect();
