@@ -111,7 +111,8 @@ func checkInputs(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, opts
 		return
 	}
 	var observed []InputCheck
-	err = withInputReplay(ctx, browser, cl, shot.Spec, resources, func(replay *cdp.Client, begin func()) error {
+	notes := &replayNotes{}
+	err = withInputReplay(context.WithValue(ctx, replayNotesKey{}, notes), browser, cl, shot.Spec, resources, func(replay *cdp.Client, begin func()) error {
 		copy, err := inputInventory(ctx, replay)
 		if err != nil {
 			return err
@@ -151,6 +152,9 @@ func checkInputs(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, opts
 		}
 		return nil
 	})
+	if d := notes.detail(); d != "" {
+		add("page", "offline replay", "NOTE", d)
+	}
 	if err != nil {
 		status := "WARN"
 		if errors.Is(err, errInputException) {

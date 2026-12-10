@@ -548,7 +548,7 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 		if status == "PASS" {
 			status = "WARN"
 		}
-		issues = append(issues, fmt.Sprintf("horizontal overflow (%dpx > %dpx)", audit.ScrollWidth, audit.ClientWidth))
+		issues = append(issues, overflowMessage(audit.ScrollWidth, audit.ClientWidth, audit.OverflowCulprits))
 	}
 	if audit.BrokenImages > 0 {
 		if status == "PASS" {
