@@ -178,6 +178,27 @@
     }
   }
 
+  // Only text that is really on screen counts: the box and the text reach into the viewport, nothing on the way up is invisible
+  // (opacity 0, off-canvas inert or aria-hidden containers), and the point at the middle of the text reaches the text
+  // (or something inside the box) rather than another element on top (a closed drawer under the page, a covered sidebar).
+  const intersectsViewport = (rect) => rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < innerWidth && rect.top < innerHeight;
+  const onScreen = (box, element, textNode) => {
+    if (!intersectsViewport(box.getBoundingClientRect())) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.opacity === '0' || style.visibility === 'hidden') return false;
+      if (node.matches('[inert], [aria-hidden="true"]') && !intersectsViewport(node.getBoundingClientRect())) return false;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const rect = [...range.getClientRects()].find(intersectsViewport);
+    if (!rect) return false;
+    const x = Math.min(Math.max((rect.left + rect.right) / 2, 0), innerWidth - 1);
+    const y = Math.min(Math.max((rect.top + rect.bottom) / 2, 0), innerHeight - 1);
+    const hit = document.elementFromPoint(x, y);
+    return !!hit && box.contains(hit) && (element.contains(hit) || hit.contains(element));
+  };
+
   // transparent: floating boxes (dialogs, menus, popovers, position: fixed in scope) whose visible text has no background behind it
   if (on('transparent')) {
     const floating = new Set(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [popover]:popover-open'));
@@ -190,6 +211,7 @@
       while (walker.nextNode()) {
         const element = walker.currentNode.parentElement;
         if (!walker.currentNode.textContent.trim() || !element || element.closest(excluded) || !visible(element) || inkless(element)) continue;
+        if (!onScreen(box, element, walker.currentNode)) continue;
         let backed = false;
         for (let node = element; node; node = node.parentElement) {
           if (opaque(node)) { backed = true; break; }
@@ -316,6 +338,8 @@
     const seen = new Set();
     for (const element of candidates) {
       if (isAllowed('light-box', element)) continue;
+      // An image, frame or canvas is content, not a background.
+      if (element.matches('img, video, iframe, canvas, svg, picture, object, embed')) continue;
       const box = element.getBoundingClientRect();
       if (box.width < 80 || box.height < 24 || box.bottom < 0 || box.top > innerHeight * 3) continue;
       const match = getComputedStyle(element).backgroundColor.match(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/);
@@ -341,7 +365,7 @@
       }
     }
     if (on('keys')) {
-      const skipSelector = 'code, pre, script, style, noscript, textarea, [class*="source-code"]';
+      const skipSelector = 'code, kbd, samp, pre, script, style, noscript, textarea, [class*="source-code"]';
       const looksLikeFile = /\.(php|js|cjs|mjs|css|json|html|csv|tsv|xlsx?|docx?|pptx?|zip|png|jpe?g|gif|svg|webp|md|txt|pdf|xml|ya?ml|blade|vue|ts)$/i;
       const patterns = [];
       for (const source of params.keyPatterns || []) {

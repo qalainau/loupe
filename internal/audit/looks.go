@@ -31,8 +31,9 @@ var watchErrorsJS string
 var looksAllChecks = []string{"errors", "lang", "keys", "clipped", "offscreen", "transparent", "covered", "cjk-space", "text-overlap", "light-box", "contrast", "spa", "modals", "motion", "forced-focus", "forced-selected"}
 
 // The second shape is a namespaced key (`package::file.key`). It must start at a word boundary, so code in prose such as
-// `CustomerResource::quickLook()` is not taken for a key.
-var looksDefaultKeyPatterns = []string{`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$`, `(?<![A-Za-z0-9_\\])[a-z][a-z0-9-]*::[a-z0-9_-]`}
+// `CustomerResource::quickLook()` is not taken for a key, nor is a Blade or HTML tag written in text (`<x-shop::footer />`,
+// `</x-shop::footer>`, `@shop::footer`): the name is not preceded by `<`, `</`, `@` or a hyphen of a longer tag name.
+var looksDefaultKeyPatterns = []string{`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$`, `(?<![A-Za-z0-9_\\@-]|<\/?)[a-z][a-z0-9-]*::[a-z0-9_-]`}
 
 const looksDefaultBaseline = "looks-known.json"
 

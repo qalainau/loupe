@@ -203,7 +203,7 @@ func runCheck(args []string) error {
 	fs.BoolVar(&opts.AutoInputs, "auto-inputs", true, "Test discovered editable fields in an isolated offline replay")
 	fs.BoolVar(&opts.ReadOnly, "read-only", false, "Production safety guard: block POST/PUT/PATCH/DELETE requests during capture")
 	fs.BoolVar(&opts.SessionCache, "session-cache", true, "Cache login session cookies in .loupe/sessions/ (0600)")
-	fs.BoolVar(&opts.Snapshots, "snapshots", false, "Always save MHTML DOM snapshots (default: saved automatically on WARN/FAIL)")
+	fs.BoolVar(&opts.Snapshots, "snapshots", false, "Always save MHTML DOM snapshots (default: saved on FAIL and on the first 20 WARN shots of a run)")
 	fs.BoolVar(&opts.Filmstrip, "filmstrip", false, "Capture a thumbnail after every interaction step")
 	fs.StringVar(&opts.ViewerURL, "viewer-url", "", "Override Loupe Pro viewer ingest URL (default http://127.0.0.1:23518/ingest)")
 	fs.IntVar(&opts.TLSWarnDays, "tls-warn-days", 14, "Warn when HTTPS certificate expires within N days")
