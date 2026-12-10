@@ -185,12 +185,17 @@ func (p *looksPlan) inspect(ctx context.Context, cl *cdp.Client, spec ShotSpec, 
 // runLooks inspects one settled variant and stores the findings on the result.
 func (p *looksPlan) runLooks(ctx context.Context, cl *cdp.Client, spec ShotSpec, darkClassMissing bool, res *ShotResult) {
 	// The document must be the navigated one and complete; otherwise this is a timing problem, not a looks finding.
-	if why := waitReady(ctx, cl, spec); why != "" {
+	endReady := stage("looks waitReady")
+	why := waitReady(ctx, cl, spec)
+	endReady()
+	if why != "" {
 		res.Issues = append(res.Issues, "capture timing: the page was not ready for the looks inspection ("+why+"); looks checks were not run")
 		res.Status = "FAIL"
 		return
 	}
+	endInspect := stage("looks inspect")
 	found, err := p.inspect(ctx, cl, spec, darkClassMissing)
+	endInspect()
 	if err != nil {
 		res.Issues = append(res.Issues, "looks inspection failed: "+err.Error())
 		if res.Status == "PASS" {
@@ -217,6 +222,7 @@ func (p *looksPlan) runLooks(ctx context.Context, cl *cdp.Client, spec ShotSpec,
 		res.modalActions = p.discoverActions(ctx, cl)
 	}
 	if p.contrastApplies(spec) {
+		defer stage("looks contrast")()
 		p.runContrast(ctx, cl, spec, res)
 	}
 }

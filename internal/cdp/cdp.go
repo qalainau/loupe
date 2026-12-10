@@ -33,7 +33,13 @@ type daemonState struct {
 	Port    int    `json:"port"`
 	PID     int    `json:"pid"`
 	UserDir string `json:"user_dir"`
+	Flags   int    `json:"flags"`
 }
+
+// daemonFlags is bumped whenever the warm daemon's launch flags change, so a
+// daemon started by an older Loupe is replaced instead of reused.
+// 2: background timer/renderer throttling disabled.
+const daemonFlags = 2
 
 func daemonStatePath() string {
 	home, err := os.UserHomeDir()
@@ -80,6 +86,10 @@ func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, err
 		"--disable-sync",
 		"--metrics-recording-only",
 		"--hide-scrollbars",
+		// Parallel tabs are all "background" windows; without these Chrome throttles their timers and animation frames.
+		"--disable-background-timer-throttling",
+		"--disable-renderer-backgrounding",
+		"--disable-backgrounding-occluded-windows",
 		"about:blank",
 	)
 	cmd.Stdout = io.Discard
@@ -95,7 +105,7 @@ func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, err
 	}
 	stPath := daemonStatePath()
 	_ = os.MkdirAll(filepath.Dir(stPath), 0o755)
-	raw, _ := json.Marshal(daemonState{Port: port, PID: cmd.Process.Pid, UserDir: userDir})
+	raw, _ := json.Marshal(daemonState{Port: port, PID: cmd.Process.Pid, UserDir: userDir, Flags: daemonFlags})
 	_ = os.WriteFile(stPath, raw, 0o644)
 	return &Browser{cmd: cmd, port: port, userDir: userDir, reused: true}, nil
 }
@@ -131,6 +141,10 @@ func tryConnectDaemon() *Browser {
 	}
 	var st daemonState
 	if json.Unmarshal(raw, &st) != nil || st.Port <= 0 {
+		return nil
+	}
+	if st.Flags != daemonFlags {
+		_ = StopDaemon()
 		return nil
 	}
 	client := &http.Client{Timeout: 300 * time.Millisecond}
@@ -272,6 +286,10 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 		"--disable-sync",
 		"--metrics-recording-only",
 		"--hide-scrollbars",
+		// Parallel tabs are all "background" windows; without these Chrome throttles their timers and animation frames.
+		"--disable-background-timer-throttling",
+		"--disable-renderer-backgrounding",
+		"--disable-backgrounding-occluded-windows",
 		"about:blank",
 	)
 	cmd.Stdout = io.Discard
