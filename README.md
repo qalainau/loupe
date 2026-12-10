@@ -144,6 +144,33 @@ Check the file locally with `loupe validate --config loupe.yaml`, or call the MC
 
 In watch mode, `fail` and `warn` send notifications on status changes and recovery. The `always` mode sends a notification on every sweep.
 
+## Looks checks (`looks:`)
+
+Looks checks read the settled page in every variant and report problems a screenshot alone does not count: clipped text, buttons pushed off a phone screen, text hidden under another element, transparent popovers, CJK text with stray spaces, canvas text that overlaps, light boxes left in dark mode, an `<html lang>` that did not follow the locale, and untranslated keys. Add a `looks:` section (or let a manifest provide defaults) and run `loupe check --all`; see [`testdata/examples/looks.yaml`](testdata/examples/looks.yaml).
+
+```yaml
+looks:
+  scope: '[class*="app-"]'   # only elements inside this selector count (default: body)
+  checks: [errors, lang, keys, clipped, offscreen, transparent, covered, cjk-space, text-overlap, light-box]
+  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '[a-z0-9-]+::']
+  locales: [ja, de, fr]        # default: the manifest's locales minus the first
+  locale_param: lang           # or locale_url: '{url}?lang={locale}'
+  locale_viewport: narrow      # default: the narrowest viewport
+  desktop_locales: [de, fr]    # also run at the viewport named "desktop"
+  dark_class: dark             # optional: class <html> must carry in dark variants
+  baseline: looks-known.json
+  allow:
+    - {page: /reports/print, check: light-box, selector: .app-paper, reason: "paper is white on purpose"}
+viewports:
+  - {name: reduced-motion, width: 1366, height: 900, media: {prefers-reduced-motion: reduce}}
+```
+
+- Every page runs in every enabled variant (light, dark, mobile, RTL or your named viewports). Each locale runs as its own URL, so locales run in parallel tabs. `--all` now shoots every page in every enabled variant; `--key-screens-only` restores the old rule (dark/mobile/RTL only on the dashboard and resource indexes).
+- Findings are counted per `check|page|lang|width|kind` key. A count above the `baseline` file fails the shot; a lower count only adds a note. Without a baseline file every finding fails. `--update-looks-baseline` rewrites the counts of the variants that ran and keeps the rest. An `allow` entry without a `reason` is ignored.
+- The report adds `looks` findings to each shot and per-check totals to `summary.looks`. Window `error` events (including `ResizeObserver loop`) and unhandled promise rejections are reported with the console errors.
+- A viewport can set `media:` features (for example `prefers-reduced-motion: reduce`); they are emulated before the page loads.
+- `--looks` / `--looks=false` turns the checks on or off. A manifest that lists `locales` provides the locale list, and a manifest with `rtl_supported` adds RTL shots unless you pass `--rtl=false`.
+
 ## Go Test Integration (`loupetest`)
 
 ```go

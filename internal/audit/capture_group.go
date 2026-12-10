@@ -81,7 +81,7 @@ func groupSpecs(specs []ShotSpec) []shotGroup {
 			})
 			continue
 		}
-		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL
+		key := sp.BrowserContextID + "\x00" + sp.Persona + "\x00" + sp.URL + "\x00" + mediaKey(sp.Media)
 		if gi, ok := keyToIdx[key]; ok {
 			groups[gi].items = append(groups[gi].items, indexedSpec{idx: i, spec: sp})
 		} else {
@@ -143,6 +143,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
+	installInitScripts(ctx, cl, opts.looks, len(grp.items[0].spec.Media) > 0)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(grp.extraHeaders))
 	for k, v := range opts.Headers {
@@ -169,6 +170,7 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		evMu           sync.Mutex
 		consoleErrors  []string
 		pageExceptions []string
+		windowErrors   []string
 		httpFailures   []string
 		netPending     []pendingNetIssue
 		reqStarted     = make(map[string]reqTrack)
@@ -221,6 +223,12 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
 						evMu.Lock()
 						delete(inflight, p.RequestID)
+						evMu.Unlock()
+					}
+				case "Runtime.bindingCalled":
+					if msg := windowErrorFromEvent(ev.Params); msg != "" {
+						evMu.Lock()
+						windowErrors = append(windowErrors, msg)
 						evMu.Unlock()
 					}
 				case "Runtime.consoleAPICalled":
@@ -334,6 +342,10 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		}
 	}
 
+	if len(first.Media) > 0 {
+		// Apply the viewport's media features before the page loads, so the page starts in that state.
+		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
+	}
 	loadStarted := time.Now()
 	if err := navigate(ctx, cl, grp.url); err != nil {
 		return failAll(err)
@@ -368,13 +380,13 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 			})
 		}
 
-		scheme := "light"
-		if sp.Dark {
-			scheme = "dark"
-		}
 		_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
-			"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+			"features": emulatedFeatures(sp.Dark, sp.Media),
 		})
+		darkClassMissing := false
+		if opts.looks.needsDarkProbe(sp) {
+			darkClassMissing = probeDarkClass(ctx, cl, opts.looks.cfg.DarkClass)
+		}
 
 		dir := "ltr"
 		if sp.RTL {
@@ -423,6 +435,9 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 		evMu.Lock()
 		cErrs := append([]string(nil), consoleErrors...)
 		pExcs := append([]string(nil), pageExceptions...)
+		if opts.looks == nil || opts.looks.on("errors") {
+			cErrs = append(cErrs, newWindowErrors(windowErrors, cErrs, pExcs)...)
+		}
 		hFails := append([]string(nil), httpFailures...)
 		nPend := append([]pendingNetIssue(nil), netPending...)
 		resources := cloneResources(replayResources)
@@ -455,6 +470,9 @@ func captureGroup(ctx context.Context, browser *cdp.Browser, grp shotGroup, opts
 				CookiesPath:    cookiesPath,
 				img:            decoded,
 			},
+		}
+		if opts.looks != nil {
+			opts.looks.runLooks(ctx, cl, sp, darkClassMissing, &out[i].res)
 		}
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
 	}

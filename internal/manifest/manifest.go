@@ -20,6 +20,7 @@ type Manifest struct {
 	AssetsHash   string    `json:"assets_hash,omitempty"`
 	Routes       []Route   `json:"routes"`
 	Personas     []Persona `json:"personas,omitempty"`
+	Looks        *Looks    `json:"looks,omitempty"`
 }
 
 // Route describes one testable page and its expected UI contract.

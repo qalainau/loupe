@@ -20,6 +20,7 @@ type File struct {
 	UnsupportedPages map[string][]manifest.Unsupported `yaml:"unsupported_pages,omitempty" json:"unsupported_pages,omitempty"`
 	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
+	Looks     *manifest.Looks  `yaml:"looks,omitempty" json:"looks,omitempty"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	URL         string            `yaml:"url" json:"url"`
 	OutDir      string            `yaml:"out_dir" json:"out_dir"`
@@ -206,6 +207,12 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	}
 	if f.IgnoreSelectors != nil {
 		opts.IgnoreSelectors = f.IgnoreSelectors
+	}
+	if f.Looks != nil {
+		opts.Looks = f.Looks
+	}
+	if setFlags["rtl"] || f.RTL != nil {
+		opts.RTLExplicit = true
 	}
 	if !setFlags["url"] && f.URL != "" {
 		opts.BaseURL = f.URL

@@ -177,6 +177,33 @@ targets:
 - `loupe check --config servers.yaml`：全サーバを並列一括チェックし、1 台が落ちていても残りのサーバ結果をすべて返します
 - `loupe watch --config servers.yaml`：一定間隔で自動巡回し、異常時だけ通知＆Loupe Pro へ送信します
 
+## 見た目チェック（`looks:`）
+
+見た目チェックは、各バリアントで描画が落ち着いたあとのページを読み、スクリーンショットだけでは数えられない問題を報告します。文字切れ、スマートフォンの画面外に出たボタン、ほかの要素の下に隠れた文字、背景のないポップアップ、CJK 文字の間の余計な空白、重なった canvas の文字、ダークモードに残った明るい箱、ロケールに追従しない `<html lang>`、未翻訳のキーが対象です。`looks:` セクションを書く（またはマニフェストの既定値を使う）と有効になります。`loupe check --all` で流します。設定例は [`testdata/examples/looks.yaml`](testdata/examples/looks.yaml) です。
+
+```yaml
+looks:
+  scope: '[class*="app-"]'   # このセレクターの中だけを数える（既定は body）
+  checks: [errors, lang, keys, clipped, offscreen, transparent, covered, cjk-space, text-overlap, light-box]
+  key_patterns: ['^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$', '[a-z0-9-]+::']
+  locales: [ja, de, fr]        # 既定はマニフェストの locales から先頭を除いたもの
+  locale_param: lang           # または locale_url: '{url}?lang={locale}'
+  locale_viewport: narrow      # 既定は最も狭いビューポート
+  desktop_locales: [de, fr]    # "desktop" という名前のビューポートでも流す
+  dark_class: dark             # 任意。ダークのバリアントで <html> に付くクラス
+  baseline: looks-known.json
+  allow:
+    - {page: /reports/print, check: light-box, selector: .app-paper, reason: "紙は白でよい"}
+viewports:
+  - {name: reduced-motion, width: 1366, height: 900, media: {prefers-reduced-motion: reduce}}
+```
+
+- すべてのページを、有効なすべてのバリアント（ライト・ダーク・モバイル・RTL、または名前付きビューポート）で流します。ロケールごとに別の URL になるため、複数のタブで並列に流れます。`--all` は全ページを全バリアントで撮るようになりました。以前の動き（ダッシュボードとリソース一覧だけで dark / mobile / RTL）に戻すには `--key-screens-only` を付けます。
+- 指摘は `検査|ページ|言語|幅|種類` の鍵ごとに数えます。`baseline` ファイルの数を超えるとそのショットは FAIL、少ないときは注記だけです。baseline ファイルがなければ、すべての指摘が FAIL です。`--update-looks-baseline` は、流したバリアントの数だけを書き直し、ほかは残します。`reason` のない `allow` は無視されます。
+- レポートには、ショットごとの `looks` と、`summary.looks` の検査ごとの合計が入ります。window の `error` イベント（`ResizeObserver loop` を含む）と、処理されなかった Promise の reject も、コンソールエラーと同じ扱いで報告します。
+- ビューポートには `media:` を書けます（例：`prefers-reduced-motion: reduce`）。ページを読み込む前にエミュレートします。
+- `--looks` / `--looks=false` で検査をオン・オフします。マニフェストに `locales` があればロケールの一覧に使い、`rtl_supported` があれば、`--rtl=false` を渡さない限り RTL のショットも撮ります。
+
 ## Go テスト連携（`loupetest`）
 
 ```go

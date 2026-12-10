@@ -134,11 +134,43 @@ class ManifestBuilder
         if ($this->locales !== []) {
             $manifest['locales'] = $this->locales;
         }
+        $manifest['looks'] = $this->looksDefaults();
         if ($this->personas !== []) {
             $manifest['personas'] = $this->personas;
         }
 
         return $manifest;
+    }
+
+    /**
+     * Defaults for Loupe's looks-level checks (loupe.yaml `looks:` overrides them field by field).
+     *
+     * @return array<string, mixed>
+     */
+    protected function looksDefaults(): array
+    {
+        $looks = [
+            // Filament toggles dark mode with the `dark` class on <html>.
+            'dark_class' => 'dark',
+            // Filament's own muted placeholder text in empty table cells; a plugin cannot change its contrast.
+            'contrast' => ['exclude' => ['.fi-ta-placeholder']],
+            // Actions mounted from the URL (?action=name) open in a `.fi-modal-window`.
+            'modals' => ['param' => 'action', 'scope' => '.fi-modal-window'],
+        ];
+
+        // A language switch is the only reliable sign that ?lang= selects a locale.
+        if ($this->panel->hasPlugin('language-switch')) {
+            $looks['locale_param'] = 'lang';
+        }
+
+        if (method_exists($this->panel, 'hasSpaMode') && $this->panel->hasSpaMode()) {
+            $looks['spa'] = [
+                'detect' => 'window.Livewire && Livewire.navigate',
+                'navigate' => 'Livewire.navigate({url})',
+            ];
+        }
+
+        return $looks;
     }
 
     protected function firstRecord(string $resourceClass): ?\Illuminate\Database\Eloquent\Model

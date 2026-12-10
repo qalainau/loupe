@@ -88,6 +88,9 @@ func Validate(explicit string) (string, error) {
 	if err := audit.ValidateViewports(cfg.Viewports); err != nil {
 		issues = append(issues, err)
 	}
+	if err := audit.ValidateLooks(cfg.Looks, cfg.Viewports); err != nil {
+		issues = append(issues, err)
+	}
 	for i, t := range cfg.Targets {
 		prefix := fmt.Sprintf("targets[%d].", i)
 		if t.URL == "" {

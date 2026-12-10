@@ -62,6 +62,13 @@ type Options struct {
 	ViewerURL        string                            `json:"viewer_url,omitempty"`    // optional override for Loupe Pro ingest URL
 	TLSWarnDays      int                               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
 	MaxTTFBMs        int                               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
+
+	Looks               *manifest.Looks `json:"looks,omitempty"` // looks: section of loupe.yaml (overrides the manifest's looks defaults)
+	LooksOverride       *bool           `json:"-"`               // --looks / --looks=false
+	UpdateLooksBaseline bool            `json:"-"`               // --update-looks-baseline
+	KeyScreensOnly      bool            `json:"key_screens_only,omitempty"` // --all: keep dark/mobile/RTL to key screens only
+	RTLExplicit         bool            `json:"-"`               // the user chose rtl (flag or config), so the manifest's rtl_supported must not add it
+	looks               *looksPlan
 }
 
 // PersonaConfig defines an isolated role or SaaS tenant account with its own Chrome BrowserContext.
@@ -105,6 +112,10 @@ type ShotSpec struct {
 	Steps            []manifest.Step            `json:"steps,omitempty"`
 	ExtraHeaders     map[string]string          `json:"-"`
 	ExtraCookies     []CookieSpec               `json:"-"`
+	Media            map[string]string          `json:"media,omitempty"`   // emulated media features (viewport media:)
+	Lang             string                     `json:"lang,omitempty"`    // locale of a looks locale variant
+	Variant          string                     `json:"variant,omitempty"` // viewport name this shot belongs to
+	skipViewports    bool
 }
 
 // DOMAudit holds deterministic layout and runtime checks extracted from the page DOM.
@@ -150,6 +161,8 @@ type ShotResult struct {
 	ImagePath      string         `json:"image_path"`
 	SnapshotPath   string         `json:"snapshot_path,omitempty"`
 	CookiesPath    string         `json:"cookies_path,omitempty"`
+	Looks          []LooksFinding `json:"looks,omitempty"`
+	looksRan       bool
 	img            image.Image    `json:"-"`
 }
 
@@ -159,6 +172,8 @@ type Summary struct {
 	Pass  int `json:"pass"`
 	Warn  int `json:"warn"`
 	Fail  int `json:"fail"`
+	// Looks counts looks findings per check (total, covered by the baseline, new).
+	Looks map[string]LooksTotal `json:"looks,omitempty"`
 }
 
 // Report is the top-level JSON output of `loupe check`.
@@ -178,6 +193,7 @@ type Report struct {
 	OutDir           string                            `json:"out_dir"`
 	ContactSheet     string                            `json:"contact_sheet"`
 	Summary          Summary                           `json:"summary"`
+	LooksNotes       []string                          `json:"looks_notes,omitempty"`
 	TLS              *TLSInfo                          `json:"tls,omitempty"`
 	VisualDiff       *DiffReport                       `json:"visual_diff,omitempty"`
 	Shots            []ShotResult                      `json:"shots"`
@@ -325,6 +341,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return kept
 	}
 	var discoveryVariants []ShotSpec
+	opts.looks = resolveLooks(opts, nil)
 	captureDiscovery := func(spec ShotSpec) (ShotResult, error) {
 		spec.BrowserContextID = runContext
 		variants := viewportSpecs(spec, opts.Viewports)
@@ -363,6 +380,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if m != nil {
 			mode = "manifest"
 			framework = m.Framework
+			opts.looks = resolveLooks(opts, m)
 			m.Routes = filterReadOnly(m.Routes)
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
@@ -443,9 +461,19 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		}
 	}
 
+	var looksNotes []string
+	if opts.looks != nil {
+		localeSpecs, notes := opts.looks.localeSpecs(specs, opts.Viewports)
+		specs = append(specs, localeSpecs...)
+		looksNotes = append(looksNotes, notes...)
+	}
 	if len(opts.Viewports) > 0 {
 		expanded := discoveryVariants
 		for _, spec := range specs {
+			if spec.skipViewports {
+				expanded = append(expanded, spec)
+				continue
+			}
 			expanded = append(expanded, viewportSpecs(spec, opts.Viewports)...)
 		}
 		specs = expanded
@@ -504,9 +532,22 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		shots = append(shots, results...)
 	}
 
+	var looksTotals map[string]LooksTotal
+	if opts.looks != nil {
+		totals, notes, err := finalizeLooks(opts.looks, shots)
+		if err != nil {
+			return nil, err
+		}
+		looksTotals = totals
+		looksNotes = append(looksNotes, notes...)
+	}
+
 	tiles := make([]sheet.Tile, 0, len(shots))
 	var sum Summary
 	sum.Total = len(shots)
+	if len(looksTotals) > 0 {
+		sum.Looks = looksTotals
+	}
 	for _, s := range shots {
 		switch s.Status {
 		case "PASS":
@@ -570,6 +611,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		OutDir:           opts.OutDir,
 		ContactSheet:     sheetPath,
 		Summary:          sum,
+		LooksNotes:       looksNotes,
 		TLS:              tlsInfo,
 		Shots:            shots,
 	}
@@ -674,7 +716,8 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 			specs = append(specs, baseSpec)
 
 			// Add dark / mobile / rtl variants for dashboard & resource index pages (without repeating mutating steps)
-			isKeyScreen := i == 0 || r.Kind == "dashboard" || r.Kind == "resource_index"
+			// --all (and looks) shoot every page in every enabled variant; --key-screens-only restores the narrow rule.
+			isKeyScreen := i == 0 || r.Kind == "dashboard" || r.Kind == "resource_index" || ((opts.All || opts.looks != nil) && !opts.KeyScreensOnly)
 			if isKeyScreen && opts.Dark {
 				d := baseSpec
 				d.Name = baseName + "-dark"
@@ -691,7 +734,8 @@ func buildSpecsFromManifest(baseURL string, m *manifest.Manifest, opts Options) 
 				mob.Steps = nil
 				specs = append(specs, mob)
 			}
-			if isKeyScreen && (opts.RTL || m.RTLSupported) && opts.RTL {
+			// A manifest that declares rtl_supported turns RTL shots on unless the user chose rtl explicitly.
+			if isKeyScreen && (opts.RTL || (m.RTLSupported && !opts.RTLExplicit && len(opts.Viewports) == 0)) {
 				rtl := baseSpec
 				rtl.Name = baseName + "-rtl"
 				rtl.RTL = true
@@ -1107,6 +1151,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
+	installInitScripts(ctx, cl, opts.looks, len(spec.Media) > 0)
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(spec.ExtraHeaders))
 	for k, v := range opts.Headers {
@@ -1127,12 +1172,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		return ShotResult{}, err
 	}
 
-	scheme := "light"
-	if spec.Dark {
-		scheme = "dark"
-	}
 	_, _ = cl.Call(ctx, "Emulation.setEmulatedMedia", map[string]any{
-		"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}},
+		"features": emulatedFeatures(spec.Dark, spec.Media),
 	})
 
 	var (
@@ -1140,6 +1181,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		evMu            sync.Mutex
 		consoleErrors   []string
 		pageExceptions  []string
+		windowErrors    []string
 		httpFailures    []string
 		netPending      []pendingNetIssue
 		reqStarted      = make(map[string]reqTrack)
@@ -1202,6 +1244,12 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 						netIntercept.finished(p.RequestID, reason)
 						evMu.Lock()
 						delete(inflight, p.RequestID)
+						evMu.Unlock()
+					}
+				case "Runtime.bindingCalled":
+					if msg := windowErrorFromEvent(ev.Params); msg != "" {
+						evMu.Lock()
+						windowErrors = append(windowErrors, msg)
 						evMu.Unlock()
 					}
 				case "Runtime.consoleAPICalled":
@@ -1327,6 +1375,10 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		return ShotResult{}, ctx.Err()
 	}
 
+	darkClassMissing := false
+	if opts.looks.needsDarkProbe(spec) {
+		darkClassMissing = probeDarkClass(ctx, cl, opts.looks.cfg.DarkClass)
+	}
 	if spec.Dark {
 		_, _ = cl.Call(ctx, "Runtime.evaluate", map[string]any{
 			"expression": `document.documentElement.classList.add('dark');`,
@@ -1406,6 +1458,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	evMu.Lock()
 	cErrs := append([]string(nil), consoleErrors...)
 	pExcs := append([]string(nil), pageExceptions...)
+	if opts.looks == nil || opts.looks.on("errors") {
+		cErrs = append(cErrs, newWindowErrors(windowErrors, cErrs, pExcs)...)
+	}
 	hFails := append([]string(nil), httpFailures...)
 	nPend := append([]pendingNetIssue(nil), netPending...)
 	resources := cloneResources(replayResources)
@@ -1445,6 +1500,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		SnapshotPath:   snapPath,
 		CookiesPath:    cookiesPath,
 		img:            decoded,
+	}
+	if opts.looks != nil {
+		opts.looks.runLooks(ctx, cl, spec, darkClassMissing, &result)
 	}
 	checkInputs(ctx, browser, cl, opts, &result, resources)
 	return result, nil

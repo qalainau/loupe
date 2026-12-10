@@ -267,6 +267,7 @@ const reportHTMLTemplate = `<!doctype html>
       <div class="stat"><div class="num c-warn">{{.Report.Summary.Warn}}</div><div class="lbl">WARN</div></div>
       <div class="stat"><div class="num c-fail">{{.Report.Summary.Fail}}</div><div class="lbl">FAIL</div></div>
       {{if .HasBase}}<div class="stat"><div class="num">{{.DiffChanged}}</div><div class="lbl">{{if .IsJA}}差分あり{{else}}Visual Diffs{{end}}</div></div>{{end}}
+      {{with .Report.Summary.Looks}}<div class="stat">Looks<ul>{{range $check, $n := .}}<li>{{$check}} · {{$n.Total}}{{if $n.New}} ({{$n.New}} {{if $.IsJA}}新規{{else}}new{{end}}){{end}}</li>{{end}}</ul></div>{{end}}
       {{if .Added}}<div class="stat">{{if .IsJA}}追加{{else}}Added{{end}}<ul>{{range .Added}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
       {{if .Missing}}<div class="stat">{{if .IsJA}}欠落{{else}}Missing{{end}}<ul>{{range .Missing}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
     </div>
