@@ -1429,7 +1429,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
-	installInitScripts(ctx, cl, opts.looks, spec.Media)
+	installInitScripts(ctx, cl, opts.looks, spec.Media, spec.Modal != "")
 
 	mergedHeaders := make(map[string]string, len(opts.Headers)+len(spec.ExtraHeaders))
 	for k, v := range opts.Headers {

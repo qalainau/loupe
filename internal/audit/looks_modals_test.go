@@ -180,3 +180,50 @@ func TestFilamentDiscoveryRefusedWithoutNoneStateThroughChrome(t *testing.T) {
 		t.Fatalf("%v", rep.LooksNotes)
 	}
 }
+
+// A parallel request can overwrite the dismissed state a few ms after it was set. watch records it where it stays.
+func TestModalWatchRecordsStateThatIsOverwritten(t *testing.T) {
+	chromeOrSkip(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/flaky", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, looksHead, `.modal{position:fixed;top:40px;left:40px;width:300px;background:#fff;border:1px solid #888;padding:8px}`)
+		fmt.Fprint(w, `<p>page</p><script>
+setTimeout(() => {
+  document.dispatchEvent(new Event('app-dismissed'));
+  window.__dismissed = true;
+  setTimeout(() => { window.__dismissed = false; }, 5);
+}, 50);
+</script></body></html>`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	run := func(watch string) ShotResult {
+		rep := runLooksPages(t, Options{
+			BaseURL:    srv.URL,
+			RouteSpecs: []manifest.Route{{Name: "flaky", Path: "/flaky#save"}},
+			Looks: &manifest.Looks{
+				Checks: []string{"modals"}, Baseline: filepath.Join(t.TempDir(), "none.json"),
+				Modals: &manifest.LooksModals{
+					Param: "action", Scope: ".modal", Watch: watch,
+					NoneState: `window.__sticky === true || window.__dismissed === true`,
+				},
+			},
+		})
+		for _, s := range rep.Shots {
+			if s.Spec.Modal != "" && s.Spec.Dark {
+				return s
+			}
+		}
+		t.Fatalf("no modal shot: %+v", rep.Shots)
+		return ShotResult{}
+	}
+	with := run(`document.addEventListener('app-dismissed', () => { window.__sticky = true; });`)
+	if with.Status != "PASS" || !with.modalNone || len(with.Issues) != 0 {
+		t.Fatalf("with watch the dismissed state is seen: %s %v", with.Status, with.Issues)
+	}
+	without := run("")
+	if without.Status != "FAIL" || !strings.Contains(strings.Join(without.Issues, "|"), "modal action save did not open") {
+		t.Fatalf("without watch the state is missed: %s %v", without.Status, without.Issues)
+	}
+}

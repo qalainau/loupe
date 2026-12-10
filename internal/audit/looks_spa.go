@@ -121,7 +121,7 @@ func (p *looksPlan) runSPA(ctx context.Context, browser *cdp.Browser, opts Optio
 	_, _ = cl.Call(ctx, "Page.enable", nil)
 	_, _ = cl.Call(ctx, "Runtime.enable", nil)
 	_, _ = cl.Call(ctx, "Network.enable", nil)
-	installInitScripts(ctx, cl, p, nil)
+	installInitScripts(ctx, cl, p, nil, false)
 	headers := map[string]string{}
 	for k, v := range opts.Headers {
 		headers[k] = v

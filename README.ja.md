@@ -227,6 +227,7 @@ looks:
     locales: [ja, de]          # ダークに加えて流す言語（既定は locales のうち ja・zh_CN・zh_TW・de）
     discover: 'button[data-action]'   # 任意。この属性が示すアクションも開く（属性の既定は data-action）。`filament` は mountAction() のボタンを探す
     none_state: 'window.appDismissed === true'   # 任意：モーダル無しでアプリがアクションを閉じたとき true になる JS 式（{kind} は "action" か "tableAction"）
+    watch: 'document.addEventListener("app:dismissed", () => { window.appDismissed = true })'   # 任意：モーダルの撮影でだけ、ページのスクリプトより先に入れる JS。閉じた状態が次の確認までに消えても none_state が読めるようにする
     skip: [{action: save, reason: "ジョブを走らせる"}]   # 開かない（書いたものも見つけたものも）。reason が無い項目は無視
   spa: {detect: 'typeof window.go === "function"', navigate: 'go({url})'}   # 1 つのタブで全ページを移る
 viewports:
@@ -242,7 +243,7 @@ viewports:
 - `modals`：ルートを `path#actionName` と書くと（`--routes`・マニフェスト・`routes:` のどれでも）`path?<param>=actionName` を開き、`scope` が見えるまで待って、モーダルの中だけを、ダークとモーダル用の言語で検査します。鍵のページは `path#actionName` です。開かないモーダルは `modal action X did not open` で FAIL です。`discover` を指定すると、各ページで見つけたアクションも 2 回目のまとまりで開きます。
   - `table_param`：`path#table:name` というルートは `path?<table_param>=name` を開きます（Filament の表のアクション）。`table_param` が無いとこのルートは捨てて、実行の注記に書きます。
   - `discover: filament` は予約された値で、セレクタではありません。`.fi-modal` の外にある `[wire:click]`・`[x-on:click]` の要素から、`mountAction('name')` の呼び出しがちょうど 1 つのものを探します。引数が無ければページのアクション（`?<param>=name`）、コンテキストが `{table: true}` だけなら表のアクション（`?<table_param>=name`）です。レコード・ほかの引数・一括のものと `viewCode` は飛ばします。同じアクションは、最初に見つけたページで 1 回だけ開きます。
-  - `none_state` はページの中で評価する JS 式です。Filament などは、URL から開いたアクションにモーダルが無い（書き出し・保存のボタンなど）と、アクションを閉じてしまいます。`none_state` があると、`scope` が見える（モーダルが開いた）、`none_state` が true（モーダル無し：PASS で、検査はしない）、5 秒経つ（これは今までどおり FAIL）のどれかまで待ちます。実行の注記に `modals: opened N (...), no modal M (...)` と出ます。`none_state` が無いときは今までどおり、開かないモーダルは FAIL です。
+  - `none_state` はページの中で評価する JS 式です。Filament などは、URL から開いたアクションにモーダルが無い（書き出し・保存のボタンなど）と、アクションを閉じてしまいます。`none_state` があると、`scope` が見える（モーダルが開いた）、`none_state` が true（モーダル無し：PASS で、検査はしない）、5 秒経つ（これは今までどおり FAIL）のどれかまで待ちます。実行の注記に `modals: opened N (...), no modal M (...)` と出ます。`none_state` が無いときは今までどおり、開かないモーダルは FAIL です。`watch` はモーダルの撮影でだけ、ページのスクリプトより先に入れる JS です。アプリが並行して出したリクエストが数ミリ秒で閉じた状態を上書きし、確認（ポーリング）が見逃すときに使います。`watch` で状態を消えない変数に記録し、`none_state` でそれを読みます。`none_state` が必要です（無いと警告）。
   - `skip` は、書いたものも見つけたものも、開かないアクション（`name` か `table:name`）の一覧です。`reason` が無い項目は無視します。
   - 安全：アプリが守っていないと、URL からアクションを開くとそのアクションが実行されます。そのため `discover: filament` は `none_state` が無いと何もせず（実行の注記に書きます）、読み取り専用の守り（`--read-only`）はモーダルの撮影でも書き込みリクエストを止め、Filament アダプターは、入れてある Filament に `mountedFromUrl` の守りがあるときだけ `modals` を出します。
 - `looks` ステップ（操作したあとの状態）：上の検査は読み込みが落ち着いたページを見るので、掘り下げたチャートの道すじ・畳んだ領域のダークでの名前・絞り込みのチップのように、操作のあとにだけ出る問題は測れません。その状態ができたところに `looks` ステップを置きます。

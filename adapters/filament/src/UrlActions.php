@@ -49,9 +49,32 @@ class UrlActions
      */
     public static function noneState(): string
     {
-        return '(() => { const wires = (window.Livewire?.all?.() ?? []).map((component) => component.$wire).filter(Boolean);'
+        return '(() => { if (window.__loupeDismissed?.[{kind}] === true) return true;'
+            . ' const wires = (window.Livewire?.all?.() ?? []).map((component) => component.$wire).filter(Boolean);'
             . ' if (wires.some((wire) => Array.isArray(wire.mountedActions) && wire.mountedActions.length > 0)) return false;'
             . ' return wires.some((wire) => ({kind} === \'tableAction\' ? wire.hasDefaultTableActionMounted : wire.hasDefaultActionMounted) === true); })()';
+    }
+
+    /**
+     * The JS Loupe installs before the page scripts on modal shots. A Livewire request that is sent in parallel at load
+     * can answer later with the old snapshot and overwrite the dismissed state (and put `?action=` back in the URL), so
+     * polling `$wire` misses it. This records the dismissed state from every response, where it stays.
+     */
+    public static function watch(): string
+    {
+        return <<<'JS'
+document.addEventListener('livewire:init', () => {
+  window.__loupeDismissed = { action: false, tableAction: false };
+  Livewire.hook('commit', ({ succeed }) => succeed(({ snapshot }) => {
+    try {
+      const d = (typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot).data;
+      const empty = (v) => Array.isArray(v) && (v.length === 0 || (v.length === 2 && Array.isArray(v[0]) && v[0].length === 0));
+      if (d.hasDefaultActionMounted === true && empty(d.mountedActions)) window.__loupeDismissed.action = true;
+      if (d.hasDefaultTableActionMounted === true && empty(d.mountedActions)) window.__loupeDismissed.tableAction = true;
+    } catch (_) {}
+  }));
+});
+JS;
     }
 
     /**
@@ -69,6 +92,7 @@ class UrlActions
             'scope' => '.fi-modal-window',
             'discover' => 'filament',
             'none_state' => self::noneState(),
+            'watch' => self::watch(),
         ];
     }
 }

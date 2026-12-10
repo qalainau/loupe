@@ -100,6 +100,9 @@ type LooksModals struct {
 	// NoneState is a JS expression evaluated in the page that is true when the app dismissed the opened action
 	// without showing a modal. `{kind}` is replaced by the JS string "action" or "tableAction".
 	NoneState string `json:"none_state,omitempty" yaml:"none_state,omitempty"`
+	// Watch is a JS source installed before the page scripts on modal shots (Page.addScriptToEvaluateOnNewDocument). It
+	// lets none_state read a state that a parallel request of the app would overwrite before polling sees it.
+	Watch string `json:"watch,omitempty" yaml:"watch,omitempty"`
 	// Skip lists actions that are never opened, discovered or listed. Entries without a reason are ignored.
 	Skip []LooksModalSkip `json:"skip,omitempty" yaml:"skip,omitempty"`
 }
@@ -208,6 +211,9 @@ func MergeLooks(defaults, override *Looks) *Looks {
 			}
 			if l.Modals.NoneState != "" {
 				m.NoneState = l.Modals.NoneState
+			}
+			if l.Modals.Watch != "" {
+				m.Watch = l.Modals.Watch
 			}
 			m.Skip = append(append([]LooksModalSkip(nil), m.Skip...), l.Modals.Skip...)
 			if l.Modals.Scope != "" {
