@@ -60,6 +60,7 @@ type Options struct {
 	SessionCache     bool                              `json:"session_cache,omitempty"` // cache login cookies in .loupe/sessions/ (0600) to skip repeated logins
 	Personas         []PersonaConfig                   `json:"personas,omitempty"`      // multi-role/multi-tenant isolated BrowserContexts
 	ViewerURL        string                            `json:"viewer_url,omitempty"`    // optional override for Loupe Pro ingest URL
+	ConfigPath       string                            `json:"-"`
 	TLSWarnDays      int                               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
 	MaxTTFBMs        int                               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
 }
@@ -166,6 +167,7 @@ type Report struct {
 	ReadOnly         bool                              `json:"read_only,omitempty"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	SkippedRoutes    []manifest.Unsupported            `json:"skipped_routes,omitempty"`
+	ConfigPath       string                            `json:"config_path,omitempty"`
 	RunID            string                            `json:"run_id"`
 	Project          string                            `json:"project,omitempty"`
 	GitBranch        string                            `json:"git_branch,omitempty"`
@@ -556,6 +558,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 	rep := &Report{
 		ReadOnly:         opts.ReadOnly,
+		ConfigPath:       opts.ConfigPath,
 		SkippedRoutes:    skippedRoutes,
 		UnsupportedPages: opts.UnsupportedPages,
 		RunID:            fmt.Sprintf("%s-%04d", started.Format("20060102-150405"), started.Nanosecond()/100000%10000),

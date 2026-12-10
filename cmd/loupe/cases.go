@@ -19,6 +19,7 @@ import (
 
 	"github.com/qalainau/loupe/internal/audit"
 	"github.com/qalainau/loupe/internal/config"
+	"github.com/qalainau/loupe/internal/ingest"
 	"github.com/qalainau/loupe/internal/manifest"
 	"gopkg.in/yaml.v3"
 )
@@ -75,6 +76,7 @@ func runPack(args []string) error {
 	setup := fs.String("setup", "", "application version and setup instructions")
 	fixture := fs.String("fixture", "", "optional synthetic initial data JSON")
 	out := fs.String("out", "failure.loupe-case.json", "new portable case")
+	viewerURL := fs.String("viewer-url", "", "Loupe Pro ingest URL (default $LOUPE_VIEWER_URL or local viewer)")
 	if e := fs.Parse(args); e != nil {
 		return e
 	}
@@ -179,10 +181,14 @@ func runPack(args []string) error {
 		}
 		result.Fixture = b
 	}
-	if e = saveJSON(*out, result); e == nil {
-		fmt.Println(*out)
+	if e = saveJSON(*out, result); e != nil {
+		return e
 	}
-	return e
+	fmt.Println(*out)
+	if body, re := os.ReadFile(*out); re == nil && ingest.SendCase(body, filepath.Base(*out), *viewerURL) {
+		fmt.Fprintln(os.Stderr, "Sent to Loupe Pro")
+	}
+	return nil
 }
 func sameCaseRoute(shot audit.ShotResult, r manifest.Route, base string) bool {
 	if shot.Spec.RouteName != r.Name && !(shot.Spec.RouteName == "" && shot.Spec.Name == r.Name) {
