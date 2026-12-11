@@ -54,11 +54,17 @@ func checkSummary(rep *audit.Report, version string) string {
 		sort.Strings(names)
 		if len(names) > 0 {
 			parts := make([]string, 0, len(names))
+			fresh := 0
 			for _, name := range names {
 				t := rep.Summary.Looks[name]
+				fresh += t.New
 				parts = append(parts, fmt.Sprintf("%s %d (%d new)", name, t.Total, t.New))
 			}
 			b.WriteString("looks: " + strings.Join(parts, ", ") + "\n")
+			if fresh > 0 {
+				// An existing app always has findings on its first run; the baseline turns them into a to-do list.
+				b.WriteString("       to accept the new ones as known, rerun with --update-looks-baseline; later runs then fail only on findings above it\n")
+			}
 		}
 	}
 	if d := rep.VisualDiff; d != nil {

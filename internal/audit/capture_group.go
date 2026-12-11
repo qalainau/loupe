@@ -545,15 +545,17 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 			darkClassMissing = probeDarkClass(ctx, cl, opts.looks.cfg.DarkClass)
 		}
 
-		dir := "ltr"
-		if sp.RTL {
-			dir = "rtl"
-		}
+		// The RTL variant forces dir="rtl". Every other variant keeps the direction the app itself rendered: an Arabic or
+		// Hebrew locale page arrives with dir="rtl", and forcing "ltr" on it would break its layout and report the damage.
 		toggleJS := fmt.Sprintf(`(() => {
-			document.documentElement.classList.toggle('dark', %t);
-			document.documentElement.setAttribute('dir', %q);
+			const root = document.documentElement;
+			if (!window.__loupeDir) window.__loupeDir = { set: root.hasAttribute('dir'), value: root.getAttribute('dir') };
+			root.classList.toggle('dark', %t);
+			if (%t) root.setAttribute('dir', 'rtl');
+			else if (window.__loupeDir.set) root.setAttribute('dir', window.__loupeDir.value);
+			else root.removeAttribute('dir');
 			window.scrollTo(0, 0);
-		})()`, sp.Dark, dir)
+		})()`, sp.Dark, sp.RTL)
 		_, _ = call("Runtime.evaluate", map[string]any{"expression": toggleJS})
 		endSwitch()
 		if s := stalled(); s != nil {

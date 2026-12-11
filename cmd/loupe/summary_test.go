@@ -44,7 +44,7 @@ func TestCheckSummary(t *testing.T) {
 		{name: "cap 30", rep: base(many, audit.Summary{Total: 35, Warn: 35}),
 			contains: []string{"... and 5 more shots with findings (see report.json)\n"}, absent: []string{"s30"}},
 		{name: "looks sorted zero hidden", rep: base(nil, audit.Summary{Looks: map[string]audit.LooksTotal{"cjk-space": {Total: 1}, "clipped": {Total: 4, New: 2}, "zz": {}}}),
-			contains: []string{"looks: cjk-space 1 (0 new), clipped 4 (2 new)\n"}, absent: []string{"zz"}},
+			contains: []string{"looks: cjk-space 1 (0 new), clipped 4 (2 new)\n", "--update-looks-baseline"}, absent: []string{"zz"}},
 		{name: "looks all zero", rep: base(nil, audit.Summary{Looks: map[string]audit.LooksTotal{"clipped": {}}}), absent: []string{"looks:"}},
 		{name: "incomplete sheet", rep: func() *audit.Report {
 			r := base(nil, audit.Summary{})

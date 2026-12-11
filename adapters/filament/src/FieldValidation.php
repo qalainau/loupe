@@ -65,12 +65,14 @@ final class FieldValidation
                     }
                 }
                 if ($text && ! $field->isDisabled() && ! $field->isReadOnly()) {
+                    // Filament renders type="text" for an input with a mask, whatever integer() or numeric() say.
+                    $renderedType = $field instanceof TextInput ? (filled($field->getMask()) ? 'text' : $field->getType()) : null;
                     $attributes = array_filter([
                         'required' => $field->isRequired() ? 'true' : null,
                         'minlength' => $field->getMinLength(),
                         'maxlength' => $field->getMaxLength(),
-                        'type' => $field instanceof TextInput && in_array($field->getType(), ['email', 'number'], true) ? $field->getType() : null,
-                        'step' => $field instanceof TextInput && $field->getType() === 'number' ? $field->getStep() : null,
+                        'type' => in_array($renderedType, ['email', 'number'], true) ? $renderedType : null,
+                        'step' => $renderedType === 'number' ? $field->getStep() : null,
                         'min' => $field instanceof TextInput ? $field->getMinValue() : null,
                         'max' => $field instanceof TextInput ? $field->getMaxValue() : null,
                     ], static fn ($v) => $v !== null);

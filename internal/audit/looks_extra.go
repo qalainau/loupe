@@ -489,6 +489,10 @@ const filamentScanJS = `(() => { try {
   const found = [];
   for (const element of document.querySelectorAll('[wire\\:click], [x-on\\:click]')) {
     if (element.closest('.fi-modal') || element.closest(%s)) continue;
+    // ?action= and ?tableAction= open the actions of the page itself. A button inside a nested Livewire component
+    // (a relation manager's Attach, a widget's action) cannot be opened from the URL, so it is not listed.
+    const component = element.closest('[wire\\:id]');
+    if (component && component.parentElement && component.parentElement.closest('[wire\\:id]')) continue;
     const code = element.getAttribute('wire:click') || element.getAttribute('x-on:click') || '';
     const match = code.match(/mountAction\('([A-Za-z0-9_.-]+)'(?:\s*,\s*(\{\}|\[\]))?(?:\s*,\s*JSON\.parse\('((?:[^'\\]|\\.)*)'\))?\s*\)/);
     if (!match || (code.match(/mountAction\(/g) || []).length > 1) continue;
