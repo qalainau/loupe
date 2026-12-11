@@ -2,7 +2,9 @@ package audit
 
 import (
 	"context"
+	"crypto/sha1"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -28,6 +30,8 @@ const (
 	probeMaxCells        = 8
 	probeMaxClicks       = 60
 	probeMenuCells       = 2
+	probeIMECells        = 3
+	probeCommitCells     = 4 // cells that get the commit, Tab and Delete checks (each takes about 2 s)
 	// probeGroupExtra is the time a page gets on top of its capture deadline when the probe is on.
 	probeGroupExtra = 60 * time.Second
 )
@@ -50,8 +54,9 @@ type ProbeReport struct {
 
 // probeHooks give the probe the page's exceptions and non-GET requests seen so far (oldest first).
 type probeHooks struct {
-	exceptions func() []string
-	writes     func() []string
+	exceptions    func() []string
+	writes        func() []string
+	pendingWrites func() int // non-GET requests that have started and not finished
 }
 
 // probeWanted says whether the probe runs on this shot: the first viewport of a route, light, without steps and not on a
@@ -125,7 +130,8 @@ func (p *prober) phase(name, target string, fn func()) {
 		msg := strings.Join(strings.Fields(ex[ex0]), " ")
 		p.add(target, "script exception", "FAIL", fmt.Sprintf("script exception during %s: %s", name, truncateProbe(msg, 100)))
 	}
-	if wr := p.hooks.writes(); len(wr) > wr0 {
+	// What discovery writes is noise (every click may save); only the checks' writes are worth a note.
+	if wr := p.hooks.writes(); len(wr) > wr0 && name != "discovery" {
 		if _, ok := p.writeNotes[name]; !ok {
 			p.writeOrder = append(p.writeOrder, name)
 		}
@@ -198,6 +204,8 @@ type probeFrame struct {
 	Rect struct{ X, Y, W, H float64 } `json:"rect"`
 	Vw   float64                      `json:"vw"`
 	Vh   float64                      `json:"vh"`
+	Sx   float64                      `json:"sx"`
+	Sy   float64                      `json:"sy"`
 }
 
 // focus scrolls surface si to the middle of the screen and returns where it is.
@@ -284,6 +292,13 @@ func (p *prober) run() {
 		target := cellTarget(i, c)
 		p.phase("cancel typing", target, func() { p.cancelTyping(target, c) })
 	}
+	for i, c := range p.cells {
+		if i >= probeIMECells {
+			break
+		}
+		target := cellTarget(i, c)
+		p.phase("ime confirm", target, func() { p.imeConfirm(target, c) })
+	}
 	for _, it := range p.items {
 		target := fmt.Sprintf("item %q", it.label)
 		p.phase("drag cancel", target, func() { p.dragCancel(target, it) })
@@ -301,8 +316,13 @@ func (p *prober) run() {
 	}
 	if p.opts.ProbeCommit {
 		for i, c := range p.cells {
+			if i >= probeCommitCells {
+				break
+			}
 			target := cellTarget(i, c)
 			p.phase("commit and undo", target, func() { p.commitUndo(target, c) })
+			p.phase("tab moves", target, func() { p.tabMoves(target, c) })
+			p.phase("delete and undo", target, func() { p.deleteUndo(target, c) })
 		}
 	}
 	p.phase("final state", "page", func() {
@@ -352,6 +372,7 @@ func (p *prober) discover() {
 		return
 	}
 	p.rep.Surfaces = len(surfaces)
+	_ = p.call("__lp.snapshotEditors()", nil)
 	for _, s := range surfaces {
 		if len(p.cells) < probeMaxCells {
 			p.discoverCells(s.I)
@@ -414,7 +435,8 @@ func (p *prober) discoverCells(si int) {
 		ed := p.editor(si, nil)
 		p.key("Escape")
 		p.sleep(60)
-		if ed == nil {
+		// An edit field that is elsewhere (a search box in the page's toolbar that happens to take focus) is not this spot's editor.
+		if ed == nil || x < ed.X-8 || x > ed.X+ed.W+8 || y < ed.Y-8 || y > ed.Y+ed.H+8 {
 			return
 		}
 		rect := probeRect{ed.X - f.Rect.X, ed.Y - f.Rect.Y, ed.W, ed.H}
@@ -590,12 +612,54 @@ func (p *prober) itemPoint(it probeItem) (probeFrame, point, bool) {
 	return f, *pt, true
 }
 
+// surfaceHash is a hash of the surface's pixels on screen. It only says that something was drawn differently (a drag
+// began); it never says that something was restored, because selection frames and clocks change pixels too.
+func (p *prober) surfaceHash(f probeFrame) string {
+	x0, y0 := max(f.Rect.X, 0), max(f.Rect.Y, 0)
+	x1, y1 := min(f.Rect.X+f.Rect.W, f.Vw), min(f.Rect.Y+f.Rect.H, f.Vh)
+	if x1-x0 < 4 || y1-y0 < 4 {
+		return ""
+	}
+	// The clip is in document coordinates.
+	raw, err := p.cl.Call(p.ctx, "Page.captureScreenshot", map[string]any{
+		"format": "png",
+		"clip":   map[string]any{"x": x0 + f.Sx, "y": y0 + f.Sy, "width": x1 - x0, "height": y1 - y0, "scale": 1},
+	})
+	if err != nil {
+		return ""
+	}
+	var wrap struct{ Data string }
+	if json.Unmarshal(raw, &wrap) != nil || wrap.Data == "" {
+		return ""
+	}
+	sum := sha1.Sum([]byte(wrap.Data))
+	return hex.EncodeToString(sum[:])
+}
+
+// settleAfterRelease waits for what a mouse release can set going: a short while for a late handler to start a request,
+// then for the requests that are not finished (up to 3 s in all) and a little longer for the page to apply the answer.
+func (p *prober) settleAfterRelease() {
+	wrote := 0
+	if p.hooks.writes != nil {
+		wrote = len(p.hooks.writes())
+	}
+	p.sleep(600)
+	if p.hooks.pendingWrites != nil {
+		for waited := 0; waited < 2100 && p.hooks.pendingWrites() > 0; waited += 50 {
+			p.sleep(50)
+		}
+	}
+	if p.hooks.writes != nil && len(p.hooks.writes()) > wrote {
+		p.sleep(300)
+	}
+}
+
 func (p *prober) dragCancel(target string, it probeItem) {
 	const check = "drag cancel"
-	if !p.affordCheck(target, check, 1200*time.Millisecond) {
+	if !p.affordCheck(target, check, 4500*time.Millisecond) {
 		return
 	}
-	_, from, ok := p.itemPoint(it)
+	f, from, ok := p.itemPoint(it)
 	if !ok {
 		p.add(target, check, "SKIP", "item is not on screen")
 		return
@@ -605,6 +669,7 @@ func (p *prober) dragCancel(target string, it probeItem) {
 		p.add(target, check, "SKIP", "item layer not found")
 		return
 	}
+	hashBefore := p.surfaceHash(f)
 	to := point{X: from.X + 90, Y: from.Y + 36}
 	p.mouse("mouseMoved", from.X, from.Y, false)
 	p.mouse("mousePressed", from.X, from.Y, true)
@@ -615,9 +680,12 @@ func (p *prober) dragCancel(target string, it probeItem) {
 	}
 	p.sleep(250)
 	during, _ := p.signature(it.k)
+	// The drag began when the layer changed, or, for parts that draw a drag only on the canvas, when the pixels did.
+	_, layerMoved := diffSignature(before, during)
+	began := layerMoved != "" || (hashBefore != "" && p.surfaceHash(f) != hashBefore)
 	p.key("Escape")
 	p.mouse("mouseReleased", to.X, to.Y, true)
-	p.sleep(700)
+	p.settleAfterRelease()
 	after, ok := p.signature(it.k)
 	if !ok {
 		p.add(target, check, "SKIP", "item layer disappeared")
@@ -631,7 +699,7 @@ func (p *prober) dragCancel(target string, it probeItem) {
 		}
 		return
 	}
-	if _, moved := diffSignature(before, during); moved == "" {
+	if !began {
 		p.add(target, check, "SKIP", "the item did not change while it was dragged")
 		return
 	}
@@ -746,19 +814,10 @@ func (p *prober) commitUndo(target string, c probeCell) {
 		p.add(target, check, "NOTE", "Enter did not change the value (validation or read-only?)")
 		return
 	}
-	var cval string
-	for i, combo := range undoKeys() {
-		if i > 0 && cval != b {
-			break // the first key already changed the value
-		}
-		p.clickCell(c)
-		p.key(combo)
-		p.sleep(200)
-		cval, ok = p.read(c)
-		if !ok {
-			p.add(target, check, "SKIP", "the cell's editor did not open after undo")
-			return
-		}
+	cval, ok := p.tryUndo(c, b)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open after undo")
+		return
 	}
 	if cval == a {
 		p.add(target, check, "PASS", "")
@@ -766,6 +825,166 @@ func (p *prober) commitUndo(target string, c probeCell) {
 	}
 	p.add(target, check, "FAIL", fmt.Sprintf("undo did not restore: %q -> %q -> %q", a, b, cval))
 	p.restore(c, a)
+}
+
+// tryUndo presses the undo shortcut on the cell and reads it. When the value is still b it tries the other platform's
+// shortcut too. ok is false when the cell could not be read.
+func (p *prober) tryUndo(c probeCell, b string) (string, bool) {
+	var cval string
+	var ok bool
+	for i, combo := range undoKeys() {
+		if i > 0 && cval != b {
+			break // the first key already changed the value
+		}
+		p.clickCell(c)
+		p.key(combo)
+		p.sleep(200)
+		if cval, ok = p.read(c); !ok {
+			return "", false
+		}
+	}
+	return cval, true
+}
+
+// imeConfirm types through an IME composition and presses the Enter that confirms the conversion: the cell must stay in
+// edit mode, keep the converted text, and Esc must still cancel.
+func (p *prober) imeConfirm(target string, c probeCell) {
+	const check = "ime confirm"
+	if !p.affordCheck(target, check, 1800*time.Millisecond) {
+		return
+	}
+	a, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open")
+		return
+	}
+	if !p.clickCell(c) {
+		p.add(target, check, "SKIP", "surface not found")
+		return
+	}
+	_, _ = p.cl.Call(p.ctx, "Input.imeSetComposition", map[string]any{"text": "にほん", "selectionStart": 3, "selectionEnd": 3})
+	p.sleep(150)
+	if p.editor(c.surface, nil) == nil {
+		p.key("Escape")
+		p.sleep(100)
+		p.add(target, check, "SKIP", "typing through an IME did not open the editor")
+		return
+	}
+	const committed = "the Enter that confirms an IME conversion committed the cell"
+	enter := map[string]any{"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+	down := map[string]any{"type": "rawKeyDown"}
+	up := map[string]any{"type": "keyUp"}
+	for k, v := range enter {
+		down[k], up[k] = v, v
+	}
+	_, _ = p.cl.Call(p.ctx, "Input.dispatchKeyEvent", down)
+	p.sleep(100)
+	if p.editor(c.surface, nil) == nil {
+		p.add(target, check, "FAIL", committed)
+		return
+	}
+	_, _ = p.cl.Call(p.ctx, "Input.insertText", map[string]any{"text": "日本"})
+	_, _ = p.cl.Call(p.ctx, "Input.dispatchKeyEvent", up)
+	p.sleep(200)
+	e := p.editor(c.surface, nil)
+	switch {
+	case e == nil:
+		p.add(target, check, "FAIL", committed)
+		return
+	case !strings.Contains(e.Value, "日本"):
+		p.key("Escape")
+		p.sleep(100)
+		p.add(target, check, "FAIL", fmt.Sprintf("the confirmed IME text was lost: editor has %q", e.Value))
+		return
+	}
+	p.key("Escape")
+	p.sleep(150)
+	after, ok := p.read(c)
+	switch {
+	case !ok:
+		p.add(target, check, "SKIP", "the cell's editor did not open after Esc")
+	case after != a:
+		p.add(target, check, "FAIL", fmt.Sprintf("Esc after an IME conversion kept the text: %q -> %q", a, after))
+	default:
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// tabMoves checks that Tab leaves the cell for another one and does not change the value it leaves.
+func (p *prober) tabMoves(target string, c probeCell) {
+	const check = "tab moves"
+	if !p.affordCheck(target, check, 1200*time.Millisecond) {
+		return
+	}
+	a, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open")
+		return
+	}
+	if !p.clickCell(c) {
+		p.add(target, check, "SKIP", "surface not found")
+		return
+	}
+	p.key("Tab")
+	p.sleep(100)
+	p.key("F2")
+	p.sleep(90)
+	_, _, here, _ := p.cellPoint(c)
+	e := p.editor(c.surface, nil)
+	p.key("Escape")
+	p.sleep(100)
+	if e == nil {
+		// The last column of a row may leave the table.
+		p.add(target, check, "SKIP", "no editor opened after Tab")
+		return
+	}
+	after, ok := p.read(c)
+	switch {
+	case ok && after != a:
+		p.add(target, check, "FAIL", "Tab changed the value")
+	case abs(e.X-here.X) < 2 && abs(e.Y-here.Y) < 2:
+		p.add(target, check, "WARN", "Tab did not move to another cell")
+	default:
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// deleteUndo clears the cell with Delete and undoes it.
+func (p *prober) deleteUndo(target string, c probeCell) {
+	const check = "delete and undo"
+	if !p.affordCheck(target, check, 2200*time.Millisecond) {
+		return
+	}
+	a, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open")
+		return
+	}
+	if !p.clickCell(c) {
+		p.add(target, check, "SKIP", "surface not found")
+		return
+	}
+	p.key("Delete")
+	p.sleep(250)
+	b, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open after Delete")
+		return
+	}
+	if b == a {
+		p.add(target, check, "SKIP", "Delete did not clear the cell")
+		return
+	}
+	cval, ok := p.tryUndo(c, b)
+	switch {
+	case !ok:
+		p.add(target, check, "SKIP", "the cell's editor did not open after undo")
+	case cval == a:
+		p.add(target, check, "PASS", "")
+	default:
+		p.add(target, check, "FAIL", fmt.Sprintf("undo did not restore after Delete: %q -> %q -> %q", a, b, cval))
+		p.restore(c, a)
+	}
 }
 
 // restore types the original value back into a cell, as well as it can.

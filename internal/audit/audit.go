@@ -446,8 +446,13 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			m.Routes = filterReadOnly(m.Routes)
 			if opts.Affected {
 				var affectedRoutes []manifest.Route
-				if opts.AutoInputs || len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 || opts.Email != "" || len(opts.Cookies)+len(opts.Headers)+len(opts.Personas) > 0 || opts.Persona != "" {
-					identity, _ := json.Marshal([]any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors, opts.AutoInputs, defaultLogin, opts.Persona, personaIdentity(opts.Personas)})
+				if opts.AutoInputs || opts.Probe || len(opts.Viewports) > 0 || len(opts.IgnoreSelectors) > 0 || opts.Email != "" || len(opts.Cookies)+len(opts.Headers)+len(opts.Personas) > 0 || opts.Persona != "" {
+					parts := []any{m.AssetsHash, opts.Viewports, opts.IgnoreSelectors, opts.AutoInputs, defaultLogin, opts.Persona, personaIdentity(opts.Personas)}
+					if opts.Probe {
+						// A result without the probe must not let a run with it skip the route.
+						parts = append(parts, "probe", opts.ProbeCommit)
+					}
+					identity, _ := json.Marshal(parts)
 					m.AssetsHash = string(identity)
 				}
 				affectedRoutes, saveHashes = filterAffectedRoutes(m, filepath.Join(filepath.Dir(opts.OutDir), "manifest-hashes.json"))

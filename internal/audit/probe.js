@@ -1,7 +1,7 @@
 // Page-side helpers of the edit probe. Installed once per document as window.__lp; every function takes and returns
 // plain data (the Go side calls them through Runtime.evaluate and reads JSON). Elements are kept in lp.* by index.
 if (!window.__lp) {
-  const lp = (window.__lp = { surfaces: [], items: [], itemSurface: [], menu: null, before: [] });
+  const lp = (window.__lp = { surfaces: [], items: [], itemSurface: [], menu: null, before: [], baseEditors: [] });
   const R = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
   const faded = (el) => {
     for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
@@ -54,12 +54,24 @@ if (!window.__lp) {
     const s = lp.surfaces[i];
     if (!s || !s.isConnected) return null;
     s.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    return { rect: R(s.getBoundingClientRect()), vw: innerWidth, vh: innerHeight };
+    return { rect: R(s.getBoundingClientRect()), vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
   };
 
   lp.activeEditable = () => {
     const a = document.activeElement;
     return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable === true);
+  };
+
+  const editorSelector = 'input,textarea,[contenteditable=""],[contenteditable="true"]';
+  const editorSized = (e) => {
+    const r = e.getBoundingClientRect();
+    return r.width >= 20 && r.height >= 10 && shown(e);
+  };
+  // Edit fields that are already visible before the probe touches anything (a filter box in a toolbar) are not editors the
+  // probe opened, and are never reported as one.
+  lp.snapshotEditors = () => {
+    lp.baseEditors = Array.from(document.querySelectorAll(editorSelector)).filter(editorSized);
+    return lp.baseEditors.length;
   };
 
   // The visible edit field over surface i (the one nearest to `near`, a {x,y,w,h} or null).
@@ -69,7 +81,8 @@ if (!window.__lp) {
     const sr = s.getBoundingClientRect();
     let best = null;
     let bestD = Infinity;
-    for (const e of document.querySelectorAll('input,textarea,[contenteditable=""],[contenteditable="true"]')) {
+    for (const e of document.querySelectorAll(editorSelector)) {
+      if (lp.baseEditors.includes(e)) continue;
       if (e.tagName === 'INPUT' && ['hidden', 'checkbox', 'radio', 'button', 'submit'].includes(e.type)) continue;
       const r = e.getBoundingClientRect();
       if (r.width < 20 || r.height < 10 || !shown(e)) continue;

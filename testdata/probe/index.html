@@ -22,11 +22,12 @@
 </head>
 <body>
 <h1>Edit probe fixture: a canvas sheet and a canvas schedule</h1>
-<p>Click a cell and type, or press F2, to edit it. Enter commits, Esc cancels, Ctrl/Cmd+Z undoes. Drag a booking to move it; Esc cancels the drag. Right-click opens a menu.</p>
+<p>Click a cell and type, or press F2, to edit it. Enter commits, Esc cancels, Tab moves right, Delete clears, Ctrl/Cmd+Z undoes. Drag a booking to move it; Esc cancels the drag. Right-click opens a menu.</p>
 
 <div class="wrap" id="gridwrap">
   <canvas id="grid" width="640" height="200" tabindex="0" aria-label="Sheet"></canvas>
   <textarea id="ed" aria-label="Cell editor"></textarea>
+  <input id="filter" aria-label="Filter" placeholder="Filter" style="position: absolute; right: 6px; top: 6px; width: 110px; height: 24px; box-sizing: border-box">
 </div>
 
 <div class="wrap" id="tlwrap" style="width: 720px">
@@ -41,7 +42,11 @@
 
 <script>
 (() => {
-  const bug = new URLSearchParams(location.search).get('bug') || '';
+  const params = new URLSearchParams(location.search);
+  const bug = params.get('bug') || '';
+  // ?drag=live changes the layer's attributes while dragging; by default a drag is drawn on the canvas only and the layer
+  // changes when the mouse is released.
+  const live = params.get('drag') === 'live';
   const CW = 160, CH = 40;
 
   // ---- sheet ---------------------------------------------------------------------------------------------------
@@ -164,10 +169,20 @@
       const y = b.row * 36 + 8;
       t.fillStyle = '#cde';
       t.fillRect(b.px, y, 120, 28);
+    });
+  }
+
+  function syncLayer() {
+    bookings.forEach((b, i) => {
       const li = lis[i];
       li.setAttribute('data-start', iso(snap(b.px)));
-      li.style.transform = 'translate(' + Math.round(b.px) + 'px, ' + y + 'px)';
+      li.style.transform = 'translate(' + Math.round(b.px) + 'px, ' + (b.row * 36 + 8) + 'px)';
     });
+  }
+
+  function render() {
+    drawTimeline();
+    syncLayer();
   }
 
   tl.addEventListener('mousedown', (e) => {
@@ -180,13 +195,24 @@
     if (!dragging) return;
     bookings[dragging.i].px = Math.max(0, Math.min(tl.width - 120, dragging.orig + (e.clientX - dragging.x0)));
     drawTimeline();
+    if (live) syncLayer();
   });
   window.addEventListener('mouseup', () => {
     if (!dragging) return;
     const b = bookings[dragging.i];
-    b.px = (snap(b.px) - T0) * PX;
     dragging = null;
-    drawTimeline();
+    if (bug === 'drag-commits-late') {
+      // The move is applied when the server's answer arrives, long after the release.
+      setTimeout(() => {
+        fetch('/save', { method: 'POST', body: 'move' }).then(() => {
+          b.px = (snap(b.px) - T0) * PX;
+          render();
+        });
+      }, 500);
+      return;
+    }
+    b.px = (snap(b.px) - T0) * PX;
+    render();
   });
 
   // ---- context menu --------------------------------------------------------------------------------------------
@@ -213,10 +239,10 @@
     if (e.key === 'Escape') {
       if (!menu.hidden) closeMenu();
       else if (dragging) {
-        if (bug === 'drag-commits') return;
+        if (bug === 'drag-commits' || bug === 'drag-commits-late') return;
         bookings[dragging.i].px = dragging.orig;
         dragging = null;
-        drawTimeline();
+        render();
       } else if (editing) {
         if (bug === 'esc-keeps') commit();
         else cancelEdit();
@@ -224,12 +250,36 @@
       return;
     }
     if (e.key === 'F2' && document.activeElement === ed) { e.preventDefault(); startEdit(); return; }
-    if (e.key === 'Enter' && editing) { e.preventDefault(); commit(); return; }
+    if (editing && (bug === 'ime-enter-commits' ? e.key === 'Enter' || e.keyCode === 229 || e.keyCode === 13 : e.key === 'Enter')) {
+      // The Enter that confirms an IME conversion arrives as a keydown while composing; it is not the cell's Enter.
+      if (bug !== 'ime-enter-commits' && (e.isComposing || e.keyCode === 229)) return;
+      e.preventDefault();
+      commit();
+      return;
+    }
+    if (e.key === 'Tab' && document.activeElement === ed) {
+      e.preventDefault();
+      if (editing) commit();
+      let { r, c } = sel;
+      if (++c > 3) { c = 0; r = (r + 1) % data.length; }
+      sel = { r, c };
+      standby();
+      drawGrid();
+      return;
+    }
+    if (e.key === 'Delete' && !editing && document.activeElement === ed) {
+      e.preventDefault();
+      undo.push({ r: sel.r, c: sel.c, old: data[sel.r][sel.c] });
+      data[sel.r][sel.c] = '';
+      ed.value = '';
+      drawGrid();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoLast(); }
   });
 
   drawGrid();
-  drawTimeline();
+  render();
 })();
 </script>
 </body>

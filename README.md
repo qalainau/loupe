@@ -167,10 +167,11 @@ In watch mode, `fail` and `warn` send notifications on status changes and recove
 `loupe check --probe` (or `probe: true` in `loupe.yaml`) tests the editing rules of things you can edit or drag, including ones drawn on a `<canvas>`, without a test script. On each route, in the first desktop viewport and after the other checks, Loupe finds visible canvases and `grid` / `application` regions, clicks over them to find editable cells (click, then F2, then a visible edit field), and finds draggable or right-clickable items (text laid over a canvas, `[draggable]`, grab cursors).
 
 - Esc cancels typing: a cell read before and after typing and pressing Esc must hold the same value.
-- Esc cancels a drag: the layer an item lives in (`data-*`, `aria-*`, transform and size, text) must look the same after a drag cancelled with Esc.
+- `ime confirm` (up to 3 cells): an IME conversion is typed and confirmed with Enter. That Enter must not commit the cell, the converted text must stay in the editor, and Esc must still cancel.
+- Esc cancels a drag: the layer an item lives in (`data-*`, `aria-*`, transform and size, text) must look the same after a drag cancelled with Esc. That the drag began is shown by the layer changing or by the surface's pixels changing (pixels are never used to say that something was restored). After the release Loupe waits for pending non-GET requests (up to 3 s), so a part that applies the drop when the server answers is caught too. With no sign that the drag began the check is skipped.
 - A context menu opens, closes on Esc, and does not leave focus on `<body>` or change the item.
-- No script exception while probing, no edit field left open, and non-GET requests made while probing are listed as notes.
-- `--probe-commit` (`probe_commit: true`) also types a value, commits it with Enter and undoes it with Cmd/Ctrl+Z; the value must come back.
+- No script exception while probing, no edit field left open, and non-GET requests made while checking are listed as notes.
+- `--probe-commit` (`probe_commit: true`) also types a value, commits it with Enter and undoes it with Cmd/Ctrl+Z (`commit and undo`); checks that Tab moves to another cell without changing the value (`tab moves`); and clears a cell with Delete and undoes that (`delete and undo`).
 
 The probe changes the page (and with `--probe-commit` the data it shows), so use a test account and database. It is skipped on routes with steps and on modal or `#anchor` variants. Findings are in each shot's `probe` in `report.json`; a failed rule fails the shot.
 

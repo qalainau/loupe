@@ -25,7 +25,10 @@ func probeServer(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(page)
 	})
-	mux.HandleFunc("POST /save", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /save", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(300 * time.Millisecond) // a server that answers after a moment
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return httptest.NewServer(mux)
 }
 
@@ -83,9 +86,18 @@ func TestProbeFindsCellsAndItemsAndPassesAWellBehavedEditor(t *testing.T) {
 		}
 		writes = writes || c.Status == "NOTE" && strings.Contains(c.Detail, "write request(s) during commit and undo: POST /save")
 	}
-	for _, name := range []string{"cancel typing", "drag cancel", "context menu", "commit and undo"} {
+	for _, name := range []string{"cancel typing", "ime confirm", "drag cancel", "context menu", "commit and undo", "tab moves", "delete and undo"} {
 		if seen[name] == 0 {
 			t.Errorf("no passing %q check: %+v", name, p.Checks)
+		}
+	}
+	for _, c := range p.Checks {
+		// The filter box lies over the sheet and takes focus when clicked, but its edit field is not a cell's editor.
+		if strings.HasPrefix(c.Target, "cell ") && !strings.Contains(c.Target, `"`) {
+			t.Errorf("a cell without a value is the filter box: %+v", c)
+		}
+		if c.Check == "drag cancel" && c.Status != "PASS" || c.Status == "WARN" {
+			t.Errorf("a drag drawn on the canvas only must pass, not be skipped: %+v", c)
 		}
 	}
 	if !writes {
@@ -97,26 +109,41 @@ func TestProbeFlagsEachBrokenEditingRule(t *testing.T) {
 	chromeOrSkip(t)
 	srv := probeServer(t)
 	defer srv.Close()
+	const dragDetail = `Esc during a drag did not restore "Customer call": data-start 2026-12-11T16:00 -> 2026-12-11T17:00`
 	cases := []struct {
-		bug    string
+		query  string
 		commit bool
-		want   string
+		want   []string // the checks that fail
 		detail string
 	}{
-		{"esc-keeps", false, "cancel typing", "Esc kept the typed text:"},
-		{"drag-commits", false, "drag cancel", `Esc during a drag did not restore "Customer call": data-start 2026-12-11T16:00 -> 2026-12-11T17:00`},
-		{"menu-stuck", false, "context menu", "menu stayed open after Esc"},
-		{"undo-broken", true, "commit and undo", "undo did not restore:"},
-		{"throws", false, "script exception", "script exception during"},
+		{"?bug=esc-keeps", false, []string{"cancel typing", "ime confirm"}, // Esc is also what ends the IME check
+			"Esc kept the typed text:"},
+		{"?bug=drag-commits", false, []string{"drag cancel"}, dragDetail},
+		{"?bug=drag-commits-late", false, []string{"drag cancel"}, dragDetail},
+		{"?bug=drag-commits&drag=live", false, []string{"drag cancel"}, dragDetail},
+		{"?bug=menu-stuck", false, []string{"context menu"}, "menu stayed open after Esc"},
+		{"?bug=undo-broken", true, []string{"commit and undo", "delete and undo"}, "undo did not restore after Delete:"},
+		{"?bug=throws", false, []string{"script exception"}, "script exception during"},
+		{"?bug=ime-enter-commits", false, []string{"ime confirm"}, "the Enter that confirms an IME conversion committed the cell"},
+		{"?drag=live", false, nil, ""},
 	}
 	// The parent of parallel subtests returns only when they are done, so the server outlives them.
 	t.Run("each", func(t *testing.T) {
 		for _, tc := range cases {
-			t.Run(tc.bug, func(t *testing.T) {
+			t.Run(strings.TrimPrefix(tc.query, "?"), func(t *testing.T) {
 				t.Parallel()
-				shot := runProbePage(t, srv, "?bug="+tc.bug, tc.commit)
-				if got := failedProbeChecks(shot); len(got) != 1 || got[0] != tc.want {
-					t.Fatalf("want only %q to fail, got %v: %+v (%s %v)", tc.want, got, shot.Probe, shot.Status, shot.Issues)
+				shot := runProbePage(t, srv, tc.query, tc.commit)
+				if got := failedProbeChecks(shot); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+					t.Fatalf("want %v to fail, got %v: %+v (%s %v)", tc.want, got, shot.Probe, shot.Status, shot.Issues)
+				}
+				if tc.want == nil {
+					// A live drag changes the layer while dragging, which is the evidence the drag began.
+					for _, c := range shot.Probe.Checks {
+						if c.Check == "drag cancel" && c.Status != "PASS" {
+							t.Fatalf("%+v", c)
+						}
+					}
+					return
 				}
 				var found bool
 				for _, c := range shot.Probe.Checks {

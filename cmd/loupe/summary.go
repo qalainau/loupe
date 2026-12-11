@@ -88,7 +88,7 @@ func checkSummary(rep *audit.Report, version string) string {
 
 // probeSummary is the one line about the edit probe ("" when it did not run on any page).
 func probeSummary(rep *audit.Report) string {
-	pages, surfaces, cells, items, checks, failed := 0, 0, 0, 0, 0, 0
+	pages, surfaces, cells, items, checks, failed, skipped := 0, 0, 0, 0, 0, 0, 0
 	for i := range rep.Shots {
 		p := rep.Shots[i].Probe
 		if p == nil {
@@ -100,8 +100,11 @@ func probeSummary(rep *audit.Report) string {
 		items += p.Items
 		checks += len(p.Checks)
 		for _, c := range p.Checks {
-			if c.Status == "FAIL" {
+			switch c.Status {
+			case "FAIL":
 				failed++
+			case "SKIP":
+				skipped++
 			}
 		}
 	}
@@ -111,7 +114,7 @@ func probeSummary(rep *audit.Report) string {
 	case surfaces == 0 && failed == 0:
 		return fmt.Sprintf("probe: no editable surface found on %d pages", pages)
 	}
-	return fmt.Sprintf("probe: %d surfaces, %d cells, %d items, %d checks (%d failed)", surfaces, cells, items, checks, failed)
+	return fmt.Sprintf("probe: %d surfaces, %d cells, %d items, %d checks (%d failed, %d skipped)", surfaces, cells, items, checks, failed, skipped)
 }
 
 func shotLine(s *audit.ShotResult) string {

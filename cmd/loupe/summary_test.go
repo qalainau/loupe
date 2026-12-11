@@ -51,7 +51,7 @@ func TestCheckSummary(t *testing.T) {
 				Probe: &audit.ProbeReport{Surfaces: 2, Cells: 12, Items: 6, Checks: []audit.ProbeCheck{{Status: "PASS"}, {Status: "FAIL"}, {Status: "SKIP"}}}},
 			{Spec: audit.ShotSpec{Name: "q"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
 		}, audit.Summary{Total: 2, Pass: 1, Fail: 1}),
-			contains: []string{"FAIL  p  probe drag cancel: Esc during a drag did not restore \"Call\": data-start 9 -> 10\n", "probe: 2 surfaces, 12 cells, 6 items, 3 checks (1 failed)\n"}},
+			contains: []string{"FAIL  p  probe drag cancel: Esc during a drag did not restore \"Call\": data-start 9 -> 10\n", "probe: 2 surfaces, 12 cells, 6 items, 3 checks (1 failed, 1 skipped)\n"}},
 		{name: "probe found nothing", rep: base([]audit.ShotResult{
 			{Spec: audit.ShotSpec{Name: "a"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
 			{Spec: audit.ShotSpec{Name: "b"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},

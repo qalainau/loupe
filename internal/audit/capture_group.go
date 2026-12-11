@@ -295,6 +295,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		consoleErrors   []string
 		pageExceptions  []string
 		writeRequests   []string
+		writePending    = make(map[string]struct{}) // non-GET requests that have not finished
 		windowErrors    []string
 		resizedAt       = -1 // index in windowErrors at Loupe's first in-place resize (-1: none yet)
 		httpFailures    []string
@@ -358,6 +359,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 						if p.Request.Method != "GET" && p.Request.Method != "HEAD" {
 							evMu.Lock()
 							writeRequests = append(writeRequests, probeWriteTarget(p.Request.Method, p.Request.URL))
+							writePending[p.RequestID] = struct{}{}
 							evMu.Unlock()
 						}
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
@@ -374,6 +376,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
 						evMu.Lock()
 						delete(inflight, p.RequestID)
+						delete(writePending, p.RequestID)
 						evMu.Unlock()
 					}
 				case "Runtime.bindingCalled":
@@ -714,6 +717,11 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 				evMu.Lock()
 				defer evMu.Unlock()
 				return append([]string(nil), writeRequests...)
+			},
+			pendingWrites: func() int {
+				evMu.Lock()
+				defer evMu.Unlock()
+				return len(writePending)
 			},
 		})
 	}
