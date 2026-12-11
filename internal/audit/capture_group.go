@@ -273,18 +273,18 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 
 	var (
 		replayResources = make(map[string]replayResource)
-		evMu           sync.Mutex
-		consoleErrors  []string
-		pageExceptions []string
-		windowErrors   []string
-		resizedAt      = -1 // index in windowErrors at Loupe's first in-place resize (-1: none yet)
-		httpFailures   []string
-		netPending     []pendingNetIssue
-		reqStarted     = make(map[string]reqTrack)
-		serverTiming   string
-		inflight       = make(map[string]struct{})
-		netIntercept   = &networkInterceptor{}
-		loadFired      = make(chan struct{}, 1)
+		evMu            sync.Mutex
+		consoleErrors   []string
+		pageExceptions  []string
+		windowErrors    []string
+		resizedAt       = -1 // index in windowErrors at Loupe's first in-place resize (-1: none yet)
+		httpFailures    []string
+		netPending      []pendingNetIssue
+		reqStarted      = make(map[string]reqTrack)
+		serverTiming    string
+		inflight        = make(map[string]struct{})
+		netIntercept    = &networkInterceptor{}
+		loadFired       = make(chan struct{}, 1)
 	)
 	inflightCount := func() int {
 		evMu.Lock()
@@ -417,7 +417,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 							continue
 						}
 						if opts.AutoInputs && hasRT && rt.method == "GET" && p.Response.Status >= 200 && p.Response.Status < 300 {
-							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status,p.Response.Headers}
+							replayResources[p.Response.URL] = replayResource{p.RequestID, p.Type, p.Response.MimeType, p.Response.Status, p.Response.Headers}
 						}
 						var durMs int64
 						if hasRT {
@@ -751,7 +751,12 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 		if status == "PASS" {
 			status = "WARN"
 		}
-		issues = append(issues, fmt.Sprintf("%d broken image(s)", audit.BrokenImages))
+		msg := fmt.Sprintf("%d broken image(s)", audit.BrokenImages)
+		if len(audit.BrokenImageURLs) > 0 {
+			// The address usually names the cause (a wrong host or port in APP_URL, a missing storage link).
+			msg += ", e.g. " + audit.BrokenImageURLs[0]
+		}
+		issues = append(issues, msg)
 	}
 	if audit.ClippedElements > 0 {
 		if status == "PASS" {
@@ -787,7 +792,7 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 }
 
 type hashCache struct {
-	AssetsHash string            `json:"assets_hash"`
+	AssetsHash string `json:"assets_hash"`
 	// Older caches used "routes" and included hashes for failed and untested pages.
 	VerifiedRoutes map[string]string `json:"verified_routes"`
 }

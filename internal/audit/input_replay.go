@@ -123,6 +123,7 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 	loaded := make(chan struct{}, 1)
 	var editing atomic.Bool
 	var exception atomic.Bool
+	var lastBlock atomic.Int64 // when Loupe last failed a request of the replayed page (UnixNano)
 	problems := make(chan string, 1)
 	warn := func(s string) {
 		select {
@@ -146,14 +147,23 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 					default:
 					}
 				case "Runtime.exceptionThrown":
-					fetchFailed := strings.Contains(string(ev.Params), "Failed to fetch") || strings.Contains(string(ev.Params), "NetworkError when attempting to fetch")
+					// A request Loupe blocked makes the page's own code throw or reject: fetch says "Failed to fetch", Livewire
+					// rejects with an object whose status, body and json are null. Those follow from the replay, not from the app.
+					raw := string(ev.Params)
+					recentBlock := time.Since(time.Unix(0, lastBlock.Load())) < 5*time.Second
+					blocked := strings.Contains(raw, "Failed to fetch") || strings.Contains(raw, "NetworkError when attempting to fetch") ||
+						recentBlock && (strings.Contains(raw, "Network Error") || strings.Contains(raw, `"name":"status","type":"object","value":"null"`))
 					notes := replayNotesFrom(ctx)
 					switch {
-					case editing.Load() && !fetchFailed:
+					case blocked && editing.Load():
+						// A live search or autosave asked the network after a typed character.
+						if notes != nil {
+							notes.addTyped()
+						}
+					case blocked:
+						// The page asked the network while loading; the blocked request itself is already recorded.
+					case editing.Load():
 						exception.Store(true)
-					case editing.Load() && notes != nil:
-						// A live search or autosave awaited a request the replay blocked. Loupe caused it; do not warn.
-						notes.addTyped()
 					default:
 						warn("script exception during offline replay")
 					}
@@ -181,12 +191,14 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 							// State-changing requests are never replayed, by design. The page asked for one while it was loading
 							// (wire:init, lazy components, polling); that is not a missing resource, so record it as a note.
 							notes.add(p.Request.Method + " " + p.Request.URL)
+							lastBlock.Store(time.Now().UnixNano())
 							_, _ = cl.Call(ctx, "Fetch.failRequest", map[string]any{"requestId": p.RequestID, "errorReason": "BlockedByClient"})
 							continue
 						}
 						if !editing.Load() && (p.ResourceType == "Fetch" || p.ResourceType == "XHR" || p.Request.Method != "GET") || p.ResourceType == "Document" || p.ResourceType == "Script" || p.ResourceType == "Stylesheet" {
 							warn("required resource unavailable in offline replay")
 						}
+						lastBlock.Store(time.Now().UnixNano())
 						_, _ = cl.Call(ctx, "Fetch.failRequest", map[string]any{"requestId": p.RequestID, "errorReason": "BlockedByClient"})
 						continue
 					}

@@ -144,6 +144,13 @@ func checkInputs(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, opts
 					result.Status = "FAIL"
 					result.Detail = err.Error()
 				}
+				if err != nil && strings.Contains(err.Error(), "field did not receive focus") {
+					// Listed but not focusable in this view (collapsed behind a button on a phone, inert, covered): nothing to type into.
+					result.Status = "SKIP"
+					result.Detail = "field could not take focus in this view"
+					observed = append(observed, result)
+					break
+				}
 				observed = append(observed, result)
 				if err != nil && test.name == "edit" {
 					break
@@ -159,16 +166,18 @@ func checkInputs(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, opts
 		add("page", "offline replay", "NOTE", d)
 	}
 	if err != nil {
-		status := "WARN"
+		// Only an exception the app threw while a field was edited is a finding. Anything else means the offline copy
+		// of the page could not be built or driven, which says nothing about the app: the input checks did not run.
+		status, detail := "NOTE", "input checks not run: "+err.Error()
 		if errors.Is(err, errInputException) {
-			status = "FAIL"
+			status, detail = "FAIL", err.Error()
 		}
 		for _, r := range observed {
 			if r.Status == "FAIL" {
 				add(r.Field, r.Check, r.Status, r.Detail)
 			}
 		}
-		add("page", "offline replay", status, err.Error())
+		add("page", "offline replay", status, detail)
 		return
 	}
 	for _, r := range observed {

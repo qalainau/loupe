@@ -67,12 +67,12 @@ type Options struct {
 	TLSWarnDays      int                               `json:"tls_warn_days,omitempty"` // warn when HTTPS cert expires within N days (default 14)
 	MaxTTFBMs        int                               `json:"max_ttfb_ms,omitempty"`   // optional TTFB threshold in ms (WARN when exceeded)
 
-	Looks               *manifest.Looks `json:"looks,omitempty"` // looks: section of loupe.yaml (overrides the manifest's looks defaults)
-	LooksOverride       *bool           `json:"-"`               // --looks / --looks=false
-	UpdateLooksBaseline bool            `json:"-"`               // --update-looks-baseline
+	Looks               *manifest.Looks `json:"looks,omitempty"`            // looks: section of loupe.yaml (overrides the manifest's looks defaults)
+	LooksOverride       *bool           `json:"-"`                          // --looks / --looks=false
+	UpdateLooksBaseline bool            `json:"-"`                          // --update-looks-baseline
 	KeyScreensOnly      bool            `json:"key_screens_only,omitempty"` // --all: keep dark/mobile/RTL to key screens only
-	KeepLooksBaseline   bool            `json:"-"`               // --keep-looks-baseline: never lower the looks baseline after a passing run
-	RTLExplicit         bool            `json:"-"`               // the user chose rtl (flag or config), so the manifest's rtl_supported must not add it
+	KeepLooksBaseline   bool            `json:"-"`                          // --keep-looks-baseline: never lower the looks baseline after a passing run
+	RTLExplicit         bool            `json:"-"`                          // the user chose rtl (flag or config), so the manifest's rtl_supported must not add it
 	looks               *looksPlan
 	warnSnapshots       *atomic.Int32 // WARN shots that saved a snapshot in this run
 }
@@ -159,6 +159,7 @@ type DOMAudit struct {
 	HorizontalOverflow bool     `json:"horizontal_overflow"`
 	OverflowCulprits   []string `json:"overflow_culprits,omitempty"`
 	BrokenImages       int      `json:"broken_images"`
+	BrokenImageURLs    []string `json:"broken_image_urls,omitempty"` // up to three addresses of broken images
 	ClippedElements    int      `json:"clipped_elements"`
 	DarkWhiteLeaks     int      `json:"dark_white_leaks,omitempty"`
 	A11yMissingAlt     int      `json:"a11y_missing_alt,omitempty"`
@@ -191,12 +192,12 @@ type ShotResult struct {
 	Looks          []LooksFinding `json:"looks,omitempty"`
 	looksRan       bool
 	looksStepRan   map[string][]string // label of each `looks` step that ran -> the colour variants it measured
-	contrastRan    []string   // variant names that ran axe (for the baseline of variants that ran)
-	modalActions   []string   // actions found by looks.modals.discover
-	modalNone      bool       // the modal action was dismissed without a modal (looks.modals.none_state)
-	modalOpened    bool       // the modal action opened
-	spa            *spaCount  // counts of this full load for the spa check
-	img            image.Image    `json:"-"`
+	contrastRan    []string            // variant names that ran axe (for the baseline of variants that ran)
+	modalActions   []string            // actions found by looks.modals.discover
+	modalNone      bool                // the modal action was dismissed without a modal (looks.modals.none_state)
+	modalOpened    bool                // the modal action opened
+	spa            *spaCount           // counts of this full load for the spa check
+	img            image.Image         `json:"-"`
 }
 
 // Summary aggregates pass/warn/fail counts across all shots.
@@ -231,11 +232,11 @@ type Report struct {
 	Summary          Summary                           `json:"summary"`
 	LooksNotes       []string                          `json:"looks_notes,omitempty"`
 	// Incomplete says why the run did not cover everything it planned (the overall timeout was reached); it makes the run exit non-zero.
-	Incomplete string `json:"incomplete,omitempty"`
-	TimeoutSec int    `json:"timeout_sec,omitempty"`
-	TLS              *TLSInfo                          `json:"tls,omitempty"`
-	VisualDiff       *DiffReport                       `json:"visual_diff,omitempty"`
-	Shots            []ShotResult                      `json:"shots"`
+	Incomplete string       `json:"incomplete,omitempty"`
+	TimeoutSec int          `json:"timeout_sec,omitempty"`
+	TLS        *TLSInfo     `json:"tls,omitempty"`
+	VisualDiff *DiffReport  `json:"visual_diff,omitempty"`
+	Shots      []ShotResult `json:"shots"`
 }
 
 // DiffReport is the top-level JSON output of `loupe diff`.
@@ -1130,7 +1131,70 @@ func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browse
 		return err
 	}
 	waitForLoad(ctx, cl, 8*time.Second)
-	time.Sleep(400 * time.Millisecond)
+
+	// state reports where the login stands: the path, whether a password field is still shown and any error the page prints.
+	// A call made while the page navigates fails; that reads as "not settled yet".
+	type loginState struct {
+		Path     string `json:"path"`
+		Ready    bool   `json:"ready"`
+		Password bool   `json:"password"`
+		Message  string `json:"message"`
+	}
+	state := func() (loginState, bool) {
+		var st loginState
+		err := readJS(ctx, cl, `(() => {
+			const shown = el => !!el && el.getClientRects().length > 0;
+			const msg = [...document.querySelectorAll('[role="alert"], [aria-invalid="true"] ~ *, .fi-fo-field-wrp-error-message, .invalid-feedback, .error, .errors, .alert')]
+				.filter(shown).map(e => (e.innerText || '').trim()).filter(Boolean)[0] || '';
+			return {
+				path: location.pathname,
+				ready: document.readyState === 'complete',
+				password: shown(document.querySelector('input[type="password"], input[name="password"]')),
+				message: msg.replace(/\s+/g, ' ').slice(0, 160),
+			};
+		})()`, &st)
+		return st, err == nil
+	}
+	wait := func(limit time.Duration, done func(loginState) bool) (loginState, bool) {
+		deadline := time.Now().Add(limit)
+		var last loginState
+		for {
+			if st, ok := state(); ok {
+				last = st
+				if done(st) {
+					return st, true
+				}
+			}
+			if time.Now().After(deadline) {
+				return last, false
+			}
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-ctx.Done():
+				return last, false
+			}
+		}
+	}
+	loginPath := ""
+	if u, perr := url.Parse(loginURL); perr == nil {
+		loginPath = strings.TrimRight(u.Path, "/")
+	}
+	left := func(st loginState) bool { return strings.TrimRight(st.Path, "/") != loginPath }
+
+	// The form can arrive after the load event (Livewire, Inertia, a SPA shell), so wait for it instead of a fixed pause.
+	before, found := wait(5*time.Second, func(st loginState) bool { return st.Ready && (st.Password || left(st)) })
+	if !found {
+		return fmt.Errorf("no password field on %s after 5 s (set --login-url if the login page is elsewhere)", loginURL)
+	}
+	if !before.Password {
+		// The login URL sent an already signed-in session elsewhere.
+		if cacheSession {
+			saveCachedSession(ctx, cl, baseURL, persona)
+		}
+		return nil
+	}
+	// Scripts that bind the form (Alpine, Livewire) start on DOMContentLoaded; give them one beat after the load event.
+	time.Sleep(250 * time.Millisecond)
 
 	emailJSON, _ := json.Marshal(email)
 	passJSON, _ := json.Marshal(password)
@@ -1143,22 +1207,36 @@ func performFormLoginInContext(ctx context.Context, browser *cdp.Browser, browse
 			el.dispatchEvent(new Event('change', { bubbles: true }));
 			return true;
 		};
-		const emailEl = document.querySelector('input[type="email"], input[name="email"], input[name="username"]');
 		const passEl = document.querySelector('input[type="password"], input[name="password"]');
+		const form = passEl && passEl.closest('form');
+		const scope = form || document;
+		const emailEl = scope.querySelector('input[type="email"], input[name="email"], input[name="username"], input[type="text"]');
 		if (!emailEl || !passEl) return 'missing_inputs';
 		setVal(emailEl, %s);
 		setVal(passEl, %s);
-		const btn = document.querySelector('button[type="submit"], input[type="submit"]');
+		const btn = scope.querySelector('button[type="submit"], input[type="submit"]');
 		if (btn) { btn.click(); return 'clicked'; }
-		const form = emailEl.closest('form');
-		if (form) { form.submit(); return 'submitted'; }
+		if (form) { form.requestSubmit ? form.requestSubmit() : form.submit(); return 'submitted'; }
 		return 'no_submit';
 	})()`, string(emailJSON), string(passJSON))
 
-	if _, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{"expression": js, "returnByValue": true}); err != nil {
+	var outcome string
+	if err := readJS(ctx, cl, js, &outcome); err != nil {
 		return err
 	}
-	time.Sleep(1200 * time.Millisecond)
+	if outcome == "missing_inputs" || outcome == "no_submit" {
+		return fmt.Errorf("the login form on %s has no email field or no submit button", loginURL)
+	}
+	// Signed in means the page left the login path, or (a SPA that keeps the URL) the password field is gone.
+	after, ok := wait(15*time.Second, func(st loginState) bool { return st.Ready && (left(st) || !st.Password) })
+	if !ok {
+		if after.Message != "" {
+			return fmt.Errorf("still on %s after 15 s; the page says: %s", after.Path, after.Message)
+		}
+		return fmt.Errorf("still on %s after 15 s (wrong --email / --password, or a login step Loupe does not know: use --cookie or --header)", after.Path)
+	}
+	// Let the page that follows the login store its cookies.
+	time.Sleep(200 * time.Millisecond)
 	if cacheSession {
 		saveCachedSession(ctx, cl, baseURL, persona)
 	}
@@ -1220,7 +1298,7 @@ const auditJS = `((cfg) => {
   // A broken image has a real address, takes part in the layout and finished loading with no pixels. Placeholders such
   // as <img src=""> (editor and signature widgets), hidden images and lazy images that were never requested do not count.
   const docUrl = location.href.split('#')[0];
-  const brokenImages = imgs.filter(i => {
+  const brokenImageList = imgs.filter(i => {
     if (!i.complete || i.naturalWidth !== 0) return false;
     const src = (i.getAttribute('src') || '').trim();
     const srcset = (i.getAttribute('srcset') || '').trim();
@@ -1233,7 +1311,9 @@ const auditJS = `((cfg) => {
     if (st.display === 'none' || st.visibility === 'hidden') return false;
     const r = i.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
-  }).length;
+  });
+  const brokenImageURLs = [...new Set(brokenImageList.map(i => i.currentSrc))].slice(0, 3);
+  const brokenImages = brokenImageList.length;
 
   const vw = window.innerWidth;
   let clipped = 0;
@@ -1399,6 +1479,7 @@ const auditJS = `((cfg) => {
     horizontal_overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
     overflow_culprits: ` + overflowCulpritsJS + `,
     broken_images: brokenImages,
+    broken_image_urls: brokenImageURLs,
     clipped_elements: clipped,
     dark_white_leaks: darkWhiteLeaks,
     a11y_missing_alt: missingAlt,
@@ -1607,7 +1688,9 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 							durMs = time.Since(rt.started).Milliseconds()
 						}
 						if p.Response.Status >= 400 && !isFavicon404 {
-							if !netIntercept.expectedResponse(p.RequestID){httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))}
+							if !netIntercept.expectedResponse(p.RequestID) {
+								httpFailures = append(httpFailures, fmt.Sprintf("%d %s", p.Response.Status, p.Response.URL))
+							}
 							netPending = append(netPending, pendingNetIssue{
 								reqID: p.RequestID,
 								entry: NetworkEntry{
