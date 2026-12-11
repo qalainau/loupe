@@ -31,6 +31,21 @@ type shotGroup struct {
 	items            []indexedSpec
 }
 
+// variantToggleJS puts the page into a variant's dark / direction state. Only the RTL variant forces dir="rtl". Every other
+// variant keeps the direction the app itself rendered: an Arabic or Hebrew locale page arrives with dir="rtl", and forcing
+// "ltr" on it would break its layout and report the damage.
+func variantToggleJS(dark, rtl bool) string {
+	return fmt.Sprintf(`(() => {
+			const root = document.documentElement;
+			if (!window.__loupeDir) window.__loupeDir = { set: root.hasAttribute('dir'), value: root.getAttribute('dir') };
+			root.classList.toggle('dark', %t);
+			if (%t) root.setAttribute('dir', 'rtl');
+			else if (window.__loupeDir.set) root.setAttribute('dir', window.__loupeDir.value);
+			else root.removeAttribute('dir');
+			window.scrollTo(0, 0);
+		})()`, dark, rtl)
+}
+
 func expandSpecsForPersonas(baseSpecs []ShotSpec, personas []PersonaConfig, contexts map[string]string) []ShotSpec {
 	var out []ShotSpec
 	for _, p := range personas {
@@ -205,6 +220,9 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 	endTab()
 	cl := page.cl
 	gd := groupTimeout(grp)
+	if opts.Probe {
+		gd += probeGroupExtra
+	}
 	parent := ctx
 	ctx, cancelG := context.WithTimeout(parent, gd)
 	defer cancelG()
@@ -276,6 +294,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		evMu            sync.Mutex
 		consoleErrors   []string
 		pageExceptions  []string
+		writeRequests   []string
 		windowErrors    []string
 		resizedAt       = -1 // index in windowErrors at Loupe's first in-place resize (-1: none yet)
 		httpFailures    []string
@@ -318,6 +337,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 						Type      string `json:"type"`
 						Request   struct {
 							Method string `json:"method"`
+							URL    string `json:"url"`
 						} `json:"request"`
 					}
 					if json.Unmarshal(ev.Params, &p) == nil && p.RequestID != "" {
@@ -334,6 +354,11 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 							} else if p.FrameID == mainFrame && p.LoaderID != docLoader {
 								continue
 							}
+						}
+						if p.Request.Method != "GET" && p.Request.Method != "HEAD" {
+							evMu.Lock()
+							writeRequests = append(writeRequests, probeWriteTarget(p.Request.Method, p.Request.URL))
+							evMu.Unlock()
 						}
 						if p.Type != "EventSource" && p.Type != "WebSocket" {
 							evMu.Lock()
@@ -509,6 +534,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		endIdle2()
 	}
 
+	probeOK := false // the first variant was captured as a page (not an error, not a JSON response)
 	for i, it := range grp.items {
 		if s := stalled(); s != nil {
 			return out, s
@@ -547,15 +573,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 
 		// The RTL variant forces dir="rtl". Every other variant keeps the direction the app itself rendered: an Arabic or
 		// Hebrew locale page arrives with dir="rtl", and forcing "ltr" on it would break its layout and report the damage.
-		toggleJS := fmt.Sprintf(`(() => {
-			const root = document.documentElement;
-			if (!window.__loupeDir) window.__loupeDir = { set: root.hasAttribute('dir'), value: root.getAttribute('dir') };
-			root.classList.toggle('dark', %t);
-			if (%t) root.setAttribute('dir', 'rtl');
-			else if (window.__loupeDir.set) root.setAttribute('dir', window.__loupeDir.value);
-			else root.removeAttribute('dir');
-			window.scrollTo(0, 0);
-		})()`, sp.Dark, sp.RTL)
+		toggleJS := variantToggleJS(sp.Dark, sp.RTL)
 		_, _ = call("Runtime.evaluate", map[string]any{"expression": toggleJS})
 		endSwitch()
 		if s := stalled(); s != nil {
@@ -662,6 +680,9 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 			// Nothing to look at in a JSON or manifest response; the screenshot stays, the page checks do not run.
 			continue
 		}
+		if i == 0 {
+			probeOK = true
+		}
 		if modalIssue != "" {
 			out[i].res.Status = "FAIL"
 			out[i].res.Issues = append(out[i].res.Issues, modalIssue)
@@ -673,6 +694,28 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 			endLooks()
 		}
 		checkInputs(ctx, browser, cl, opts, &out[i].res, resources)
+	}
+	// The probe changes the page, so it runs once the other variants of this load are done. It looks at the first
+	// variant's state, which is put back first.
+	if probeOK && opts.probeWanted(first) && stalled() == nil {
+		if len(grp.items) > 1 {
+			_, _ = call("Emulation.setDeviceMetricsOverride", map[string]any{"width": first.Width, "height": first.Height, "deviceScaleFactor": 1, "mobile": first.Mobile})
+			_, _ = call("Emulation.setEmulatedMedia", map[string]any{"features": emulatedFeatures(first.Dark, first.Media)})
+			_, _ = call("Runtime.evaluate", map[string]any{"expression": variantToggleJS(first.Dark, first.RTL)})
+			time.Sleep(150 * time.Millisecond)
+		}
+		runProbe(ctx, cl, opts, &out[0].res, probeHooks{
+			exceptions: func() []string {
+				evMu.Lock()
+				defer evMu.Unlock()
+				return append([]string(nil), pageExceptions...)
+			},
+			writes: func() []string {
+				evMu.Lock()
+				defer evMu.Unlock()
+				return append([]string(nil), writeRequests...)
+			},
+		})
 	}
 	healthy = true
 	return out, nil

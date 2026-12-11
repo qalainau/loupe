@@ -21,6 +21,8 @@ type File struct {
 	Peers map[string]PersonaEntry `yaml:"peers,omitempty" json:"peers,omitempty"`
 	UnsupportedPages map[string][]manifest.Unsupported `yaml:"unsupported_pages,omitempty" json:"unsupported_pages,omitempty"`
 	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
+	Probe           *bool                   `yaml:"probe" json:"probe"`
+	ProbeCommit     *bool                   `yaml:"probe_commit" json:"probe_commit"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	Looks     *manifest.Looks  `yaml:"looks,omitempty" json:"looks,omitempty"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
@@ -54,6 +56,8 @@ type File struct {
 // TargetEntry configures one site/server in a multi-target sweep (`targets:`).
 type TargetEntry struct {
 	AutoInputs      *bool             `yaml:"auto_inputs" json:"auto_inputs"`
+	Probe           *bool             `yaml:"probe" json:"probe"`
+	ProbeCommit     *bool             `yaml:"probe_commit" json:"probe_commit"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	Name        string            `yaml:"name" json:"name"`
@@ -276,6 +280,12 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	if !setFlags["auto-inputs"] && !setFlags["auto_inputs"] && f.AutoInputs != nil {
 		opts.AutoInputs = *f.AutoInputs
 	}
+	if !setFlags["probe"] && f.Probe != nil {
+		opts.Probe = *f.Probe
+	}
+	if !setFlags["probe-commit"] && f.ProbeCommit != nil {
+		opts.ProbeCommit = *f.ProbeCommit
+	}
 	if !setFlags["read-only"] && f.ReadOnly {
 		opts.ReadOnly = true
 	}
@@ -404,6 +414,12 @@ func (f *File) BuildTargets(base audit.Options, setFlags map[string]bool) []Reso
 		}
 		if !setFlags["auto-inputs"] && !setFlags["auto_inputs"] && te.AutoInputs != nil {
 			o.AutoInputs = *te.AutoInputs
+		}
+		if !setFlags["probe"] && te.Probe != nil {
+			o.Probe = *te.Probe
+		}
+		if !setFlags["probe-commit"] && te.ProbeCommit != nil {
+			o.ProbeCommit = *te.ProbeCommit
 		}
 		if !setFlags["read-only"] && te.ReadOnly != nil {
 			o.ReadOnly = *te.ReadOnly

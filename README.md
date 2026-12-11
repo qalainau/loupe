@@ -162,6 +162,18 @@ skip:
 
 In watch mode, `fail` and `warn` send notifications on status changes and recovery. The `always` mode sends a notification on every sweep.
 
+## Edit probe (`--probe`)
+
+`loupe check --probe` (or `probe: true` in `loupe.yaml`) tests the editing rules of things you can edit or drag, including ones drawn on a `<canvas>`, without a test script. On each route, in the first desktop viewport and after the other checks, Loupe finds visible canvases and `grid` / `application` regions, clicks over them to find editable cells (click, then F2, then a visible edit field), and finds draggable or right-clickable items (text laid over a canvas, `[draggable]`, grab cursors).
+
+- Esc cancels typing: a cell read before and after typing and pressing Esc must hold the same value.
+- Esc cancels a drag: the layer an item lives in (`data-*`, `aria-*`, transform and size, text) must look the same after a drag cancelled with Esc.
+- A context menu opens, closes on Esc, and does not leave focus on `<body>` or change the item.
+- No script exception while probing, no edit field left open, and non-GET requests made while probing are listed as notes.
+- `--probe-commit` (`probe_commit: true`) also types a value, commits it with Enter and undoes it with Cmd/Ctrl+Z; the value must come back.
+
+The probe changes the page (and with `--probe-commit` the data it shows), so use a test account and database. It is skipped on routes with steps and on modal or `#anchor` variants. Findings are in each shot's `probe` in `report.json`; a failed rule fails the shot.
+
 ## Looks checks (`looks:`)
 
 Looks checks read the settled page in every variant and report problems a screenshot alone does not count: clipped text, buttons pushed off a phone screen, text hidden under another element, transparent popovers, CJK text with stray spaces, canvas text that overlaps, light boxes left in dark mode, an `<html lang>` that did not follow the locale, and untranslated keys. `transparent` counts only text that is on screen (inside the viewport, not hidden, not covered by another element), and `light-box` ignores images, frames and canvases. Add a `looks:` section (or let a manifest provide defaults) and run `loupe check --all`; see [`testdata/examples/looks.yaml`](testdata/examples/looks.yaml).

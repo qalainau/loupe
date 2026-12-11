@@ -60,6 +60,10 @@ routes:
 
 Supported step actions: `click`, `fill`, `select`, `scroll`, `wait_text`, `wait_selector`, `assert_text`, `assert_selector`, `assert_no_overflow`, `snap`.
 
+## Probe editable canvases and grids
+
+`loupe check --url URL --probe` (add `--probe-commit` to also commit a typed value and undo it) tests the editing rules of spreadsheet-like and scheduler-like parts, canvas-drawn ones included: Esc must cancel typing and a drag, a context menu must close on Esc and keep focus, undo must restore a committed value. It needs no selectors: it clicks over visible canvases and `grid` / `application` regions, finds cells (click, F2, visible edit field) and items (text over a canvas, `[draggable]`, grab cursors), and runs last on the first desktop viewport of each route, so it changes the page; use a test account. Read `probe` in each shot of `report.json` (target, check, status, detail); a failed rule makes the shot FAIL and the summary prints `probe: N surfaces, N cells, N items, N checks (N failed)`.
+
 ## Go Test Integration (`loupetest`)
 
 ```go

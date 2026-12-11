@@ -30,6 +30,8 @@ type Options struct {
 	SkipIngest       bool                              `json:"-"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	AutoInputs       bool                              `json:"auto_inputs,omitempty"`
+	Probe            bool                              `json:"probe,omitempty"`        // --probe: check editing rules (Esc, context menus) of editable canvases and grids
+	ProbeCommit      bool                              `json:"probe_commit,omitempty"` // --probe-commit: also commit typed values and undo them
 	Viewports        []Viewport                        `json:"viewports,omitempty"`
 	IgnoreSelectors  []string                          `json:"ignore_selectors,omitempty"`
 	Project          string                            `json:"project,omitempty"`
@@ -175,6 +177,7 @@ type DOMAudit struct {
 // ShotResult is the outcome of capturing and auditing a single page.
 type ShotResult struct {
 	Inputs         *InputCoverage `json:"inputs,omitempty"`
+	Probe          *ProbeReport   `json:"probe,omitempty"`
 	Spec           ShotSpec       `json:"spec"`
 	Status         string         `json:"status"` // PASS, WARN, FAIL, SKIPPED (not run: the overall timeout was reached)
 	Issues         []string       `json:"issues,omitempty"`
@@ -611,6 +614,16 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	// Without an explicit timeout the default grows with the planned work: shots x 3 s / concurrency, at least the default.
 	if !opts.TimeoutExplicit {
 		scaled := scaledTimeout(len(specs), opts.Concurrency)
+		if opts.Probe {
+			// The edit probe waits up to 30 s on each page it runs on, after the page's own shots.
+			pages := 0
+			for _, sp := range specs {
+				if opts.probeWanted(sp) {
+					pages++
+				}
+			}
+			scaled = max(scaled, opts.TimeoutSec) + 45*((pages+max(opts.Concurrency, 1)-1)/max(opts.Concurrency, 1))
+		}
 		if scaled > opts.TimeoutSec {
 			opts.TimeoutSec = scaled
 			if remaining := time.Duration(scaled)*time.Second - time.Since(started); remaining > 0 && !timedOut.Load() {

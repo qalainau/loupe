@@ -46,6 +46,18 @@ func TestCheckSummary(t *testing.T) {
 		{name: "looks sorted zero hidden", rep: base(nil, audit.Summary{Looks: map[string]audit.LooksTotal{"cjk-space": {Total: 1}, "clipped": {Total: 4, New: 2}, "zz": {}}}),
 			contains: []string{"looks: cjk-space 1 (0 new), clipped 4 (2 new)\n", "--update-looks-baseline"}, absent: []string{"zz"}},
 		{name: "looks all zero", rep: base(nil, audit.Summary{Looks: map[string]audit.LooksTotal{"clipped": {}}}), absent: []string{"looks:"}},
+		{name: "probe counts", rep: base([]audit.ShotResult{
+			{Spec: audit.ShotSpec{Name: "p"}, Status: "FAIL", Issues: []string{`probe drag cancel: Esc during a drag did not restore "Call": data-start 9 -> 10`},
+				Probe: &audit.ProbeReport{Surfaces: 2, Cells: 12, Items: 6, Checks: []audit.ProbeCheck{{Status: "PASS"}, {Status: "FAIL"}, {Status: "SKIP"}}}},
+			{Spec: audit.ShotSpec{Name: "q"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
+		}, audit.Summary{Total: 2, Pass: 1, Fail: 1}),
+			contains: []string{"FAIL  p  probe drag cancel: Esc during a drag did not restore \"Call\": data-start 9 -> 10\n", "probe: 2 surfaces, 12 cells, 6 items, 3 checks (1 failed)\n"}},
+		{name: "probe found nothing", rep: base([]audit.ShotResult{
+			{Spec: audit.ShotSpec{Name: "a"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
+			{Spec: audit.ShotSpec{Name: "b"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
+			shot("c", "PASS"),
+		}, audit.Summary{Total: 3, Pass: 3}), contains: []string{"probe: no editable surface found on 2 pages\n"}},
+		{name: "probe not run", rep: base([]audit.ShotResult{shot("a", "PASS")}, audit.Summary{Total: 1, Pass: 1}), absent: []string{"probe:"}},
 		{name: "incomplete sheet", rep: func() *audit.Report {
 			r := base(nil, audit.Summary{})
 			r.Incomplete = "timeout\nreached"
