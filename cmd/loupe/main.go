@@ -191,8 +191,10 @@ func runCheck(args []string) error {
 		headers     multiFlag
 		cookies     multiFlag
 		looks       bool
+		jsonOut     bool
 	)
 	fs.StringVar(&configPath, "config", "", "Path to loupe.yaml / loupe.json (auto-detected if omitted)")
+	fs.BoolVar(&jsonOut, "json", false, "Print the full JSON report to stdout instead of the summary")
 	fs.StringVar(&opts.BaseURL, "url", "", "Base URL to inspect (or set url in loupe.yaml)")
 	fs.StringVar(&opts.OutDir, "out", ".loupe/latest", "Output directory")
 	fs.StringVar(&opts.Cmd, "cmd", "", "Optional local command to start the app before capture")
@@ -279,8 +281,12 @@ func runCheck(args []string) error {
 			sweepConc = 4
 		}
 		sweep := watch.RunSweep(context.Background(), targets, sweepConc, nil)
-		raw, _ := json.MarshalIndent(sweep, "", "  ")
-		fmt.Println(string(raw))
+		if jsonOut {
+			raw, _ := json.MarshalIndent(sweep, "", "  ")
+			fmt.Println(string(raw))
+		} else {
+			fmt.Print(sweepSummary(sweep))
+		}
 		if sweep.Summary.Fail > 0 || sweep.Summary.Error > 0 {
 			os.Exit(2)
 		}
@@ -335,8 +341,12 @@ func runCheck(args []string) error {
 		rep.VisualDiff = drep
 		diffExceeded = drep.FailsAt(failOnDiff)
 	}
-	raw, _ := json.MarshalIndent(rep, "", "  ")
-	fmt.Println(string(raw))
+	if jsonOut {
+		raw, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(raw))
+	} else {
+		fmt.Print(checkSummary(rep, version))
+	}
 	if rep.Incomplete != "" {
 		fmt.Fprintln(os.Stderr, "loupe:", rep.Incomplete)
 	}

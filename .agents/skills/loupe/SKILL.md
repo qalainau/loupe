@@ -21,7 +21,7 @@ Loupe drives local Chrome/Chromium directly over CDP in parallel, runs determini
    - If a `loupe.yaml` exists in the project root, `loupe check` reads it automatically (`loupe init` creates a starter file).
    - If the app exposes `GET {prefix}/_loupe/manifest.json` (e.g. Asaka's `panel.WithLoupe(...)`), Loupe automatically switches to **manifest mode** and verifies Inertia component names, expected columns/fields, personas, and `Server-Timing`.
 4. **Inspect the output in ONE turn:**
-   - Read `.loupe/after/report.json` (or stdout JSON) for `FAIL` / `WARN` items (JS exceptions, HTTP >=400, horizontal overflow, broken images, clipped interactive elements, untranslated keys, missing Inertia columns/fields).
+   - Read `.loupe/after/report.json` (`loupe check` prints a short summary to stdout; add `--json` for the full report) for `FAIL` / `WARN` items (JS exceptions, HTTP >=400, horizontal overflow, broken images, clipped interactive elements, untranslated keys, missing Inertia columns/fields).
    - Open `.loupe/after/contact-sheet.png` once to visually inspect every screen at a glance. Zoom into an individual `<name>.png` only if a tile looks suspicious.
 5. **Run visual diff (when comparing before/after):**
    ```bash
