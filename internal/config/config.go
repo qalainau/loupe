@@ -173,6 +173,19 @@ func configPath(explicit string) string {
 	return ""
 }
 
+// ReadEnvFile reads a dotenv-style file (KEY=value lines). A missing file gives an empty map.
+func ReadEnvFile(path string) map[string]string { return loadDotEnv(path) }
+
+// LoadEnvFile puts the variables of a dotenv-style file into the process environment. Variables that are already set
+// are left alone.
+func LoadEnvFile(path string) {
+	for k, v := range loadDotEnv(path) {
+		if _, ok := os.LookupEnv(k); !ok {
+			os.Setenv(k, v)
+		}
+	}
+}
+
 func loadDotEnv(path string) map[string]string {
 	out := make(map[string]string)
 	b, err := os.ReadFile(path)
