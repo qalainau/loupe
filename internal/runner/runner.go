@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
-	"syscall"
 	"time"
 )
 
@@ -16,7 +15,7 @@ type Process struct {
 	cmd *exec.Cmd
 }
 
-// Start launches command via `sh -c` in its own process group and waits until readyURL responds.
+// Start launches command via `sh -c` (`cmd /C` on Windows) in its own process group and waits until readyURL responds.
 func Start(ctx context.Context, command, readyURL string, waitTimeout time.Duration) (*Process, error) {
 	if command == "" {
 		return nil, nil
@@ -25,8 +24,7 @@ func Start(ctx context.Context, command, readyURL string, waitTimeout time.Durat
 		waitTimeout = 20 * time.Second
 	}
 
-	cmd := exec.Command("sh", "-c", command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd := newCommand(command)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
@@ -43,19 +41,12 @@ func Start(ctx context.Context, command, readyURL string, waitTimeout time.Durat
 	return proc, nil
 }
 
-// Stop terminates the entire process group started by Start.
+// Stop terminates the entire process group (process tree on Windows) started by Start.
 func (p *Process) Stop() {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	pgid, err := syscall.Getpgid(p.cmd.Process.Pid)
-	if err == nil && pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
-		time.Sleep(150 * time.Millisecond)
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	} else {
-		_ = p.cmd.Process.Kill()
-	}
+	killTree(p.cmd)
 	_, _ = p.cmd.Process.Wait()
 }
 

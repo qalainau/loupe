@@ -12,6 +12,10 @@ jobs:
           go-version-file: go.mod
       - run: go build -o "$RUNNER_TEMP/loupe" ./cmd/loupe
       - run: '"$RUNNER_TEMP/loupe" version'
+      - run: GOOS=windows GOARCH=amd64 go build ./...
+      - run: |
+          sh -n install.sh
+          bash -n scripts/release-cli.sh
       - run: go test ./...
         env:
           # Chrome on shared runners sometimes needs more than the 10 s default to start.
