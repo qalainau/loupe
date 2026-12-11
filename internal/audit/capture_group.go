@@ -221,7 +221,7 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 	cl := page.cl
 	gd := groupTimeout(grp)
 	if opts.Probe {
-		gd += probeGroupExtra
+		gd += opts.probeGroupExtra()
 	}
 	parent := ctx
 	ctx, cancelG := context.WithTimeout(parent, gd)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qalainau/loupe/internal/cdp"
+	"github.com/qalainau/loupe/internal/manifest"
 )
 
 // The edit probe finds things that can be edited, dragged or right-clicked on a page (including canvas-drawn ones, which
@@ -24,7 +25,7 @@ import (
 var probeJS string
 
 const (
-	probeSleepBudget     = 30 * time.Second // all fixed waits of one page, discovery included
+	probeDefaultBudget   = 45 * time.Second // all fixed waits of one page, discovery included (probe_budget_sec changes it)
 	probeDiscoveryBudget = 8 * time.Second  // the part of it that discovery may use
 	probeMaxSurfaces     = 3
 	probeMaxCells        = 8
@@ -32,9 +33,23 @@ const (
 	probeMenuCells       = 2
 	probeIMECells        = 3
 	probeCommitCells     = 4 // cells that get the commit, Tab and Delete checks (each takes about 2 s)
-	// probeGroupExtra is the time a page gets on top of its capture deadline when the probe is on.
-	probeGroupExtra = 60 * time.Second
+	probeDialogItems     = 4 // items that get the open and cancel check
+	probeArrowCells      = 2
+	probeClickAwayCells  = 2
+	probePasteCells      = 2
 )
+
+// probeBudget is the fixed waiting time one page may use for the probe.
+func (o Options) probeBudget() time.Duration {
+	if o.ProbeBudgetSec > 0 {
+		return time.Duration(o.ProbeBudgetSec) * time.Second
+	}
+	return probeDefaultBudget
+}
+
+// probeGroupExtra is the time a page gets on top of its capture deadline when the probe is on: its waits plus the time its
+// calls take.
+func (o Options) probeGroupExtra() time.Duration { return 2 * o.probeBudget() }
 
 // ProbeCheck is one result of the edit probe.
 type ProbeCheck struct {
@@ -314,6 +329,29 @@ func (p *prober) run() {
 		target := cellTarget(i, c)
 		p.phase("context menu", target, func() { p.contextMenu(target, nil, &c) })
 	}
+	for i, it := range p.items {
+		if i >= probeDialogItems {
+			break
+		}
+		target := fmt.Sprintf("item %q", it.label)
+		p.phase("open and cancel", target, func() { p.openCancel(target, it) })
+	}
+	for si := 0; si < p.rep.Surfaces; si++ {
+		it, ok := p.firstItem(si)
+		if !ok {
+			continue
+		}
+		target := fmt.Sprintf("surface %d", si+1)
+		p.phase("create and cancel", target, func() { p.createCancel(target, it) })
+		p.phase("drag create cancel", target, func() { p.dragCreateCancel(target, it) })
+	}
+	for i, c := range p.cells {
+		if i >= probeArrowCells {
+			break
+		}
+		target := cellTarget(i, c)
+		p.phase("arrow keys", target, func() { p.arrowKeys(target, c) })
+	}
 	if p.opts.ProbeCommit {
 		for i, c := range p.cells {
 			if i >= probeCommitCells {
@@ -324,13 +362,25 @@ func (p *prober) run() {
 			p.phase("tab moves", target, func() { p.tabMoves(target, c) })
 			p.phase("delete and undo", target, func() { p.deleteUndo(target, c) })
 		}
+		for i, c := range p.cells {
+			if i >= probeClickAwayCells {
+				break
+			}
+			target := cellTarget(i, c)
+			p.phase("click away", target, func() { p.clickAway(target, c) })
+		}
+		for i, c := range p.cells {
+			if i >= probePasteCells {
+				break
+			}
+			target := cellTarget(i, c)
+			p.phase("paste and undo", target, func() { p.pasteUndo(target, c) })
+		}
 	}
 	p.phase("final state", "page", func() {
 		p.key("Escape")
 		p.sleep(150)
-		var e *probeEditor
-		_ = p.call("__lp.anyEditor()", &e)
-		if e != nil {
+		if p.cellEditorOpen() {
 			p.add("page", "final state", "FAIL", "an editor stayed open")
 		}
 	})
@@ -356,6 +406,32 @@ func (p *prober) run() {
 	}
 }
 
+// cellEditorOpen says whether an edit field is showing where one of the cells the probe found opened its editor. Fields
+// that are always there (a plain input in a grid) and focus on them do not count; without cells nothing can stay open.
+func (p *prober) cellEditorOpen() bool {
+	done := map[int]bool{}
+	for _, c := range p.cells {
+		if done[c.surface] {
+			continue
+		}
+		done[c.surface] = true
+		f, ok := p.focus(c.surface)
+		if !ok {
+			continue
+		}
+		e := p.editor(c.surface, nil)
+		if e == nil {
+			continue
+		}
+		for _, k := range p.cells {
+			if k.surface == c.surface && abs(e.X-(f.Rect.X+k.rect.X)) < 3 && abs(e.Y-(f.Rect.Y+k.rect.Y)) < 3 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func cellTarget(i int, c probeCell) string {
 	if c.value == "" {
 		return fmt.Sprintf("cell %d", i+1)
@@ -378,6 +454,23 @@ func (p *prober) discover() {
 			p.discoverCells(s.I)
 		}
 		p.discoverItems(s.I)
+	}
+	p.closeLeftoverDialogs()
+}
+
+// closeLeftoverDialogs closes dialogs that a double click of the discovery opened and left behind, so that the checks start
+// from a page without them.
+func (p *prober) closeLeftoverDialogs() {
+	for i := 0; i < 3; i++ {
+		var dlg *struct{ Label string }
+		if err := p.call("__lp.leftoverDialog()", &dlg); err != nil || dlg == nil {
+			return
+		}
+		p.key("Escape")
+		p.sleep(300)
+		if open := p.dialogOpen(); open {
+			p.clickCloseButton()
+		}
 	}
 }
 
@@ -420,12 +513,22 @@ func (p *prober) discoverCells(si int) {
 		if double {
 			action = "dblclick"
 		}
+		// A field that is already there under the click (a plain form input in a grid) is not an editor the click opens.
+		var fieldThere bool
+		_ = p.call(fmt.Sprintf("__lp.inputAt(%v, %v)", x, y), &fieldThere)
+		if fieldThere {
+			return
+		}
 		p.click(x, y, action)
 		clicks++
 		p.sleep(40)
 		var active bool
 		_ = p.call("__lp.activeEditable()", &active)
 		if !active {
+			if double {
+				p.key("Escape") // a double click may have opened a dialog
+				p.sleep(40)
+			}
 			return
 		}
 		if !double {
@@ -434,7 +537,13 @@ func (p *prober) discoverCells(si int) {
 		}
 		ed := p.editor(si, nil)
 		p.key("Escape")
-		p.sleep(60)
+		p.sleep(120)
+		// An edit field that Esc does not take away is a plain input that is always there, not an editor of a cell.
+		if ed != nil {
+			if again := p.editor(si, &probeRect{ed.X, ed.Y, ed.W, ed.H}); again != nil && abs(again.X-ed.X) < 2 && abs(again.Y-ed.Y) < 2 {
+				return
+			}
+		}
 		// An edit field that is elsewhere (a search box in the page's toolbar that happens to take focus) is not this spot's editor.
 		if ed == nil || x < ed.X-8 || x > ed.X+ed.W+8 || y < ed.Y-8 || y > ed.Y+ed.H+8 {
 			return
@@ -499,10 +608,11 @@ func abs(f float64) float64 {
 
 // affordCheck records a SKIP and returns false when the check's waits no longer fit the budget.
 func (p *prober) affordCheck(target, check string, est time.Duration) bool {
-	if p.afford(est, probeSleepBudget) {
+	budget := p.opts.probeBudget()
+	if p.afford(est, budget) {
 		return true
 	}
-	p.add(target, check, "SKIP", fmt.Sprintf("probe time budget (%d s) reached", int(probeSleepBudget.Seconds())))
+	p.add(target, check, "SKIP", fmt.Sprintf("probe time budget (%d s) reached", int(budget.Seconds())))
 	return false
 }
 
@@ -600,16 +710,42 @@ func (p *prober) mouse(typ string, x, y float64, pressed bool) {
 	_, _ = p.cl.Call(p.ctx, "Input.dispatchMouseEvent", params)
 }
 
+// itemPoint is the click point of an item on the screen now. An item that is off screen is brought into view first
+// (scrollIntoView, or the scrollable elements around the surface when the item's layer does not follow it); it must then
+// lie inside the visible part of its surface with the surface or its own layer on top.
 func (p *prober) itemPoint(it probeItem) (probeFrame, point, bool) {
 	f, ok := p.focus(it.surface)
 	if !ok {
 		return f, point{}, false
 	}
 	var pt *point
-	if err := p.call(fmt.Sprintf("__lp.itemPoint(%d)", it.k), &pt); err != nil || pt == nil {
+	if err := p.call(fmt.Sprintf("__lp.itemPoint(%d, false)", it.k), &pt); err == nil && pt != nil {
+		return f, *pt, true
+	}
+	var revealed bool
+	if err := p.call(fmt.Sprintf("__lp.revealItem(%d)", it.k), &revealed); err != nil {
 		return f, point{}, false
 	}
-	return f, *pt, true
+	p.sleep(150)
+	pt = nil
+	if err := p.call(fmt.Sprintf("__lp.itemPoint(%d, true)", it.k), &pt); err != nil || pt == nil {
+		return f, point{}, false
+	}
+	var fr *probeFrame
+	if err := p.call(fmt.Sprintf("__lp.frame(%d)", it.surface), &fr); err != nil || fr == nil {
+		return f, point{}, false
+	}
+	return *fr, *pt, true
+}
+
+// firstItem is the first item found on surface si.
+func (p *prober) firstItem(si int) (probeItem, bool) {
+	for _, it := range p.items {
+		if it.surface == si {
+			return it, true
+		}
+	}
+	return probeItem{}, false
 }
 
 // surfaceHash is a hash of the surface's pixels on screen. It only says that something was drawn differently (a drag
@@ -1010,4 +1146,405 @@ func probeWriteTarget(method, raw string) string {
 		path = u.Path
 	}
 	return method + " " + path
+}
+
+// ---- dialogs, empty slots, arrow keys, click away, paste ---------------------------------------------------------------
+
+func (p *prober) dialogOpen() bool {
+	var open bool
+	_ = p.call("__lp.dialogOpen()", &open)
+	return open
+}
+
+func (p *prober) clickCloseButton() {
+	var pt *point
+	if err := p.call("__lp.closeButton()", &pt); err != nil || pt == nil {
+		return
+	}
+	p.click(pt.X, pt.Y, "click")
+	p.sleep(300)
+}
+
+// opened is what a double click brought up: a dialog (dlg) or an edit field over the surface.
+func (p *prober) opened(si int) (dlg *struct{ Label string }, editor bool) {
+	_ = p.call("__lp.findDialog()", &dlg)
+	if dlg != nil {
+		return dlg, false
+	}
+	return nil, p.editor(si, nil) != nil
+}
+
+// closeOpened closes what a double click opened with Esc, and records a FAIL when it stayed open. A dialog that ignores Esc
+// is then closed with a second Esc or its own close or cancel button, so that the checks after this one start clean.
+// It returns whether a FAIL was recorded.
+func (p *prober) closeOpened(target, check string, si int, dlg *struct{ Label string }) bool {
+	p.key("Escape")
+	if dlg == nil {
+		p.sleep(150)
+		if p.editor(si, nil) == nil {
+			return false
+		}
+		p.add(target, check, "FAIL", "the editor stayed open after Esc")
+		p.key("Escape")
+		p.sleep(100)
+		return true
+	}
+	p.sleep(500)
+	if !p.dialogOpen() {
+		return false
+	}
+	p.add(target, check, "FAIL", dlg.Label+" stayed open after Esc")
+	p.key("Escape")
+	p.sleep(300)
+	if p.dialogOpen() {
+		p.clickCloseButton()
+	}
+	return true
+}
+
+// layerChange compares two signatures of an item layer and records a FAIL that starts with what happened (prefix).
+func (p *prober) layerChange(target, check, what string, before, after []probeNode) bool {
+	label, change := diffSignature(before, after)
+	if change == "" {
+		return false
+	}
+	if label == "" {
+		p.add(target, check, "FAIL", what+" changed the layer: "+change)
+	} else {
+		p.add(target, check, "FAIL", fmt.Sprintf("%s changed %q: %s", what, label, change))
+	}
+	return true
+}
+
+// openCancel double clicks an item, which usually opens a dialog or an inline editor, and cancels it with Esc: the dialog
+// must close and the item must be as it was.
+func (p *prober) openCancel(target string, it probeItem) {
+	const check = "open and cancel"
+	if !p.affordCheck(target, check, 1800*time.Millisecond) {
+		return
+	}
+	_, pt, ok := p.itemPoint(it)
+	if !ok {
+		p.add(target, check, "SKIP", "item is not on screen")
+		return
+	}
+	before, ok := p.signature(it.k)
+	if !ok {
+		p.add(target, check, "SKIP", "item layer not found")
+		return
+	}
+	_ = p.call("__lp.markDialogs()", nil)
+	p.click(pt.X, pt.Y, "dblclick")
+	p.sleep(500)
+	dlg, editor := p.opened(it.surface)
+	if dlg == nil && !editor {
+		p.add(target, check, "SKIP", "double click opened nothing")
+		return
+	}
+	failed := p.closeOpened(target, check, it.surface, dlg)
+	after, ok := p.signature(it.k)
+	if !ok {
+		p.add(target, check, "SKIP", "item layer disappeared")
+		return
+	}
+	what := "opening and cancelling the dialog"
+	if dlg == nil {
+		what = "opening and cancelling the editor"
+	}
+	if label, change := diffSignature(before, after); change != "" {
+		failed = true
+		if label == "" {
+			p.add(target, check, "FAIL", what+" changed the layer: "+change)
+		} else {
+			p.add(target, check, "FAIL", fmt.Sprintf("%s changed %q: %s", what, label, change))
+		}
+	}
+	if !failed {
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// emptyPoint finds a point on surface si that no item covers, with span pixels free to its right.
+func (p *prober) emptyPoint(si int, span int) (point, probeFrame, bool) {
+	f, ok := p.focus(si)
+	if !ok {
+		return point{}, f, false
+	}
+	var pt *point
+	if err := p.call(fmt.Sprintf("__lp.emptyPoint(%d, %d)", si, span), &pt); err != nil || pt == nil {
+		return point{}, f, false
+	}
+	return *pt, f, true
+}
+
+// createdItems records a FAIL when the layer has more items than before, or has changed in another way.
+func (p *prober) createdItems(target, check, what string, before, after []probeNode) bool {
+	if len(after) > len(before) {
+		p.add(target, check, "FAIL", fmt.Sprintf("%s created an item: %d -> %d items", what, len(before), len(after)))
+		return true
+	}
+	return p.layerChange(target, check, what, before, after)
+}
+
+// createCancel double clicks an empty slot of a schedule (which usually opens a "new item" dialog) and cancels it with
+// Esc: nothing may be created.
+func (p *prober) createCancel(target string, it probeItem) {
+	const check = "create and cancel"
+	if !p.affordCheck(target, check, 3000*time.Millisecond) {
+		return
+	}
+	pt, _, ok := p.emptyPoint(it.surface, 0)
+	if !ok {
+		p.add(target, check, "SKIP", "no empty slot found")
+		return
+	}
+	before, ok := p.signature(it.k)
+	if !ok {
+		p.add(target, check, "SKIP", "item layer not found")
+		return
+	}
+	_ = p.call("__lp.markDialogs()", nil)
+	p.click(pt.X, pt.Y, "dblclick")
+	p.sleep(500)
+	dlg, editor := p.opened(it.surface)
+	if dlg == nil && !editor {
+		p.settleAfterRelease()
+		after, ok := p.signature(it.k)
+		if ok {
+			if _, change := diffSignature(before, after); change != "" {
+				p.add(target, check, "NOTE", fmt.Sprintf("a double click on an empty slot changed the layer without opening anything: %s", change))
+				return
+			}
+		}
+		p.add(target, check, "SKIP", "double click on an empty slot did nothing")
+		return
+	}
+	failed := p.closeOpened(target, check, it.surface, dlg)
+	p.settleAfterRelease()
+	after, ok := p.signature(it.k)
+	if !ok {
+		p.add(target, check, "SKIP", "item layer disappeared")
+		return
+	}
+	if p.createdItems(target, check, "a cancelled double click", before, after) {
+		failed = true
+	}
+	if !failed {
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// dragCreateCancel drags over an empty slot (which usually draws a range to create an item from) and presses Esc before
+// the release: nothing may be created.
+func (p *prober) dragCreateCancel(target string, it probeItem) {
+	const check = "drag create cancel"
+	if !p.affordCheck(target, check, 4500*time.Millisecond) {
+		return
+	}
+	const span = 120
+	from, f, ok := p.emptyPoint(it.surface, span+10)
+	if !ok {
+		p.add(target, check, "SKIP", "no empty slot found")
+		return
+	}
+	before, ok := p.signature(it.k)
+	if !ok {
+		p.add(target, check, "SKIP", "item layer not found")
+		return
+	}
+	hashBefore := p.surfaceHash(f)
+	_ = p.call("__lp.markDialogs()", nil)
+	to := point{X: from.X + span, Y: from.Y}
+	p.mouse("mouseMoved", from.X, from.Y, false)
+	p.mouse("mousePressed", from.X, from.Y, true)
+	for i := 1; i <= 8; i++ {
+		t := float64(i) / 8
+		p.mouse("mouseMoved", from.X+(to.X-from.X)*t, from.Y, true)
+		p.sleep(12)
+	}
+	p.sleep(250)
+	during, _ := p.signature(it.k)
+	_, layerMoved := diffSignature(before, during)
+	began := layerMoved != "" || (hashBefore != "" && p.surfaceHash(f) != hashBefore)
+	p.key("Escape")
+	p.mouse("mouseReleased", to.X, to.Y, true)
+	p.settleAfterRelease()
+	failed := false
+	if dlg, editor := p.opened(it.surface); dlg != nil || editor {
+		failed = p.closeOpened(target, check, it.surface, dlg)
+		p.sleep(100)
+	}
+	after, ok := p.signature(it.k)
+	if !ok {
+		p.add(target, check, "SKIP", "item layer disappeared")
+		return
+	}
+	if p.createdItems(target, check, "a drag cancelled with Esc", before, after) {
+		failed = true
+	}
+	switch {
+	case failed:
+	case !began:
+		p.add(target, check, "SKIP", "dragging on an empty slot showed nothing")
+	default:
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// arrowKeys moves the selection one cell right and back left with the arrow keys: an editor opened with F2 must show up on
+// the next cell and then on the first again, and the first cell's value must not have changed.
+func (p *prober) arrowKeys(target string, c probeCell) {
+	const check = "arrow keys"
+	if !p.affordCheck(target, check, 2000*time.Millisecond) {
+		return
+	}
+	a, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open")
+		return
+	}
+	if !p.clickCell(c) {
+		p.add(target, check, "SKIP", "surface not found")
+		return
+	}
+	_, _, here, _ := p.cellPoint(c)
+	p.key("ArrowRight")
+	p.sleep(100)
+	p.key("F2")
+	p.sleep(90)
+	right := p.editor(c.surface, nil)
+	p.key("Escape")
+	p.sleep(100)
+	if right == nil || (abs(right.X-here.X) < 2 && abs(right.Y-here.Y) < 2) {
+		p.add(target, check, "SKIP", "ArrowRight did not move to another cell with an editor")
+		return
+	}
+	p.key("ArrowLeft")
+	p.sleep(100)
+	p.key("F2")
+	p.sleep(90)
+	left := p.editor(c.surface, nil)
+	p.key("Escape")
+	p.sleep(100)
+	failed := false
+	if left == nil || abs(left.X-here.X) >= 2 || abs(left.Y-here.Y) >= 2 {
+		failed = true
+		p.add(target, check, "WARN", "ArrowRight then ArrowLeft did not return to the same cell")
+	}
+	if after, ok := p.read(c); ok && after != a {
+		failed = true
+		p.add(target, check, "FAIL", fmt.Sprintf("arrow keys changed the value: %q -> %q", a, after))
+		p.restore(c, a)
+	}
+	if !failed {
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// clickAway types into a cell and clicks on an empty part of the page outside the surface: the editor must close. A part
+// that commits the text on the way is fine as long as undo takes it back (a note when it does not).
+func (p *prober) clickAway(target string, c probeCell) {
+	const check = "click away"
+	if !p.affordCheck(target, check, 3000*time.Millisecond) {
+		return
+	}
+	a, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open")
+		return
+	}
+	if !p.clickCell(c) {
+		p.add(target, check, "SKIP", "surface not found")
+		return
+	}
+	var away *point
+	if err := p.call("__lp.outsidePoint()", &away); err != nil || away == nil {
+		p.add(target, check, "SKIP", "no empty spot outside the surface found")
+		return
+	}
+	p.typeText("q7")
+	p.sleep(120)
+	if p.editor(c.surface, nil) == nil {
+		p.key("Escape")
+		p.sleep(100)
+		p.add(target, check, "SKIP", "typing did not open an editor")
+		return
+	}
+	p.click(away.X, away.Y, "click")
+	p.sleep(300)
+	stuck := p.editor(c.surface, nil) != nil
+	if stuck {
+		p.add(target, check, "FAIL", "the editor stayed open after a click outside")
+		p.key("Escape")
+		p.sleep(150)
+	}
+	b, ok := p.read(c)
+	switch {
+	case !ok:
+		if !stuck {
+			p.add(target, check, "SKIP", "the cell's editor did not open after the click outside")
+		}
+		return
+	case b == a:
+		if !stuck {
+			p.add(target, check, "PASS", "")
+		}
+		return
+	}
+	cval, ok := p.tryUndo(c, b)
+	if ok && cval != a {
+		p.restore(c, a)
+		p.add(target, check, "NOTE", "a click outside committed the text and undo did not restore it")
+		return
+	}
+	if !stuck {
+		p.add(target, check, "PASS", "")
+	}
+}
+
+// paste sends a trusted paste of text to whatever has the focus, the way the paste step of a journey does.
+func (p *prober) paste(text string) error {
+	if err := p.evalRaw(`(() => { const e = document.activeElement || document.body; e.setAttribute('data-lp-paste', ''); })()`, nil); err != nil {
+		return err
+	}
+	defer p.evalRaw(`document.querySelectorAll('[data-lp-paste]').forEach((e) => e.removeAttribute('data-lp-paste'))`, nil)
+	return pasteText(p.ctx, p.cl, manifest.Step{Selector: "[data-lp-paste]", Value: text})
+}
+
+// pasteUndo pastes text into a cell and undoes it: the cell must show its old value again.
+func (p *prober) pasteUndo(target string, c probeCell) {
+	const check = "paste and undo"
+	if !p.affordCheck(target, check, 2400*time.Millisecond) {
+		return
+	}
+	a, ok := p.read(c)
+	if !ok {
+		p.add(target, check, "SKIP", "the cell's editor did not open")
+		return
+	}
+	if !p.clickCell(c) {
+		p.add(target, check, "SKIP", "surface not found")
+		return
+	}
+	_ = p.paste("p8")
+	p.sleep(300)
+	b, ok := p.read(c)
+	switch {
+	case !ok:
+		p.add(target, check, "SKIP", "the cell's editor did not open after the paste")
+		return
+	case b == a:
+		p.add(target, check, "SKIP", "paste did not change the cell")
+		return
+	}
+	cval, ok := p.tryUndo(c, b)
+	switch {
+	case !ok:
+		p.add(target, check, "SKIP", "the cell's editor did not open after undo")
+	case cval == a:
+		p.add(target, check, "PASS", "")
+	default:
+		p.add(target, check, "FAIL", fmt.Sprintf("undo did not restore after paste: %q -> %q -> %q", a, b, cval))
+		p.restore(c, a)
+	}
 }

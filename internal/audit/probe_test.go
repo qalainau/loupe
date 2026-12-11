@@ -38,7 +38,7 @@ func runProbePage(t *testing.T, srv *httptest.Server, query string, commit bool)
 	defer cancel()
 	rep, err := Run(ctx, Options{
 		BaseURL: srv.URL, Routes: []string{"/" + query}, OutDir: t.TempDir(), SkipIngest: true,
-		Probe: true, ProbeCommit: commit, Concurrency: 1, TimeoutSec: 110, TimeoutExplicit: true,
+		Probe: true, ProbeCommit: commit, ProbeBudgetSec: 120, Concurrency: 1, TimeoutSec: 110, TimeoutExplicit: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestProbeFindsCellsAndItemsAndPassesAWellBehavedEditor(t *testing.T) {
 	defer srv.Close()
 	shot := runProbePage(t, srv, "", true)
 	p := shot.Probe
-	if p == nil || p.Surfaces != 2 || p.Cells == 0 || p.Items == 0 {
+	if p == nil || p.Surfaces != 3 || p.Cells == 0 || p.Items == 0 {
 		t.Fatalf("discovery: %+v", p)
 	}
 	if got := failedProbeChecks(shot); len(got) != 0 || shot.Status != "PASS" {
@@ -86,7 +86,7 @@ func TestProbeFindsCellsAndItemsAndPassesAWellBehavedEditor(t *testing.T) {
 		}
 		writes = writes || c.Status == "NOTE" && strings.Contains(c.Detail, "write request(s) during commit and undo: POST /save")
 	}
-	for _, name := range []string{"cancel typing", "ime confirm", "drag cancel", "context menu", "commit and undo", "tab moves", "delete and undo"} {
+	for _, name := range []string{"cancel typing", "ime confirm", "drag cancel", "context menu", "open and cancel", "create and cancel", "drag create cancel", "arrow keys", "commit and undo", "tab moves", "delete and undo", "click away", "paste and undo"} {
 		if seen[name] == 0 {
 			t.Errorf("no passing %q check: %+v", name, p.Checks)
 		}
@@ -95,6 +95,12 @@ func TestProbeFindsCellsAndItemsAndPassesAWellBehavedEditor(t *testing.T) {
 		// The filter box lies over the sheet and takes focus when clicked, but its edit field is not a cell's editor.
 		if strings.HasPrefix(c.Target, "cell ") && !strings.Contains(c.Target, `"`) {
 			t.Errorf("a cell without a value is the filter box: %+v", c)
+		}
+		switch c.Check {
+		case "open and cancel", "create and cancel", "drag create cancel", "arrow keys", "click away", "paste and undo":
+			if c.Status != "PASS" {
+				t.Errorf("a well-behaved page must pass %q, not %s: %+v", c.Check, c.Status, c)
+			}
 		}
 		if c.Check == "drag cancel" && c.Status != "PASS" || c.Status == "WARN" {
 			t.Errorf("a drag drawn on the canvas only must pass, not be skipped: %+v", c)
@@ -122,9 +128,16 @@ func TestProbeFlagsEachBrokenEditingRule(t *testing.T) {
 		{"?bug=drag-commits-late", false, []string{"drag cancel"}, dragDetail},
 		{"?bug=drag-commits&drag=live", false, []string{"drag cancel"}, dragDetail},
 		{"?bug=menu-stuck", false, []string{"context menu"}, "stayed open after Esc"},
-		{"?bug=undo-broken", true, []string{"commit and undo", "delete and undo"}, "undo did not restore after Delete:"},
+		{"?bug=undo-broken", true, []string{"commit and undo", "delete and undo", "paste and undo"}, "undo did not restore after Delete:"},
 		{"?bug=throws", false, []string{"script exception"}, "script exception during"},
 		{"?bug=ime-enter-commits", false, []string{"ime confirm"}, "the Enter that confirms an IME conversion committed the cell"},
+		{"?bug=dialog-stuck", false, []string{"open and cancel"}, "stayed open after Esc"},
+		{"?bug=dialog-mutates", false, []string{"open and cancel"}, `opening and cancelling the dialog changed "Customer call": data-start`},
+		{"?bug=create-on-cancel", false, []string{"create and cancel"}, "a cancelled double click created an item: 3 -> 4 items"},
+		{"?bug=drag-create-commits", false, []string{"drag create cancel"}, "a drag cancelled with Esc created an item: 3 -> 4 items"},
+		{"?bug=arrow-edits", false, []string{"arrow keys"}, "arrow keys changed the value:"},
+		{"?bug=editor-stuck", true, []string{"click away"}, "the editor stayed open after a click outside"},
+		{"?bug=paste-undo-broken", true, []string{"paste and undo"}, "undo did not restore after paste:"},
 		{"?drag=live", false, nil, ""},
 	}
 	// The parent of parallel subtests returns only when they are done, so the server outlives them.
@@ -194,5 +207,21 @@ func TestDiffSignatureNamesTheItemAndTheFirstChangedAttribute(t *testing.T) {
 	}
 	if _, change := diffSignature(a, a[:1]); !strings.Contains(change, "2 -> 1") {
 		t.Fatal(change)
+	}
+}
+
+// A grid of plain inputs that are always visible is a form, not a sheet: Esc does not restore them, so the probe must not
+// find a cell there or call a focused input a stuck editor.
+func TestProbeIgnoresAGridOfPlainInputs(t *testing.T) {
+	chromeOrSkip(t)
+	srv := probeServer(t)
+	defer srv.Close()
+	shot := runProbePage(t, srv, "?only=form", true)
+	p := shot.Probe
+	if p == nil || p.Surfaces != 1 || p.Cells != 0 {
+		t.Fatalf("a form table has no cells: %+v", p)
+	}
+	if got := failedProbeChecks(shot); len(got) != 0 || shot.Status != "PASS" {
+		t.Fatalf("a form table must not fail: %s %v %v", shot.Status, got, shot.Issues)
 	}
 }

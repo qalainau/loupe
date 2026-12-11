@@ -17,6 +17,13 @@
                 background: #cde; border: 1px solid #58a; font-size: 13px; overflow: hidden; white-space: nowrap; }
   #menu { position: fixed; z-index: 10; min-width: 120px; background: #fff; border: 1px solid #888; box-shadow: 0 2px 8px #0003; }
   #menu[hidden] { display: none; }
+  #dlg { position: fixed; z-index: 20; left: 50%; top: 40%; width: 240px; margin-left: -120px; padding: 12px; background: #fff;
+         border: 1px solid #444; box-shadow: 0 4px 16px #0004; }
+  #dlg[hidden] { display: none; }
+  #formwrap { width: 400px; }
+  #formwrap [role=row] { display: block; margin: 0 0 4px; }
+  #formwrap input { width: 240px; height: 28px; box-sizing: border-box; font: 14px sans-serif; }
+  #blank { height: 120px; }
   #menu button { display: block; width: 100%; text-align: left; padding: 6px 10px; border: 0; background: none; font: 14px sans-serif; }
 </style>
 </head>
@@ -35,6 +42,19 @@
   <ul class="layer" role="list" id="layer"></ul>
 </div>
 
+<div class="wrap" id="formwrap" role="grid" aria-label="Form table">
+  <div role="row"><input aria-label="Name 1" value="Desk"></div>
+  <div role="row"><input aria-label="Name 2" value="Chair"></div>
+  <div role="row"><input aria-label="Name 3" value="Lamp"></div>
+</div>
+
+<div id="blank"></div>
+
+<div id="dlg" role="dialog" aria-label="Booking" class="dlg" hidden>
+  <p id="dlgtext"></p>
+  <button type="button" id="dlgcancel">Cancel</button>
+</div>
+
 <div id="menu" role="menu" aria-label="Actions" hidden>
   <button role="menuitem" type="button">Open</button>
   <button role="menuitem" type="button">Delete</button>
@@ -48,6 +68,10 @@
   // changes when the mouse is released.
   const live = params.get('drag') === 'live';
   const CW = 160, CH = 40;
+  // ?only=form leaves only the table of plain inputs (always visible, Esc does not restore them).
+  if (params.get('only') === 'form') {
+    for (const id of ['gridwrap', 'tlwrap']) document.getElementById(id).remove();
+  }
 
   // ---- sheet ---------------------------------------------------------------------------------------------------
   const data = [
@@ -58,6 +82,7 @@
     ['Lime', '9', '45', 'sour'],
   ];
   const grid = document.getElementById('grid');
+  if (!grid) return;
   const ed = document.getElementById('ed');
   const g = grid.getContext('2d');
   let sel = { r: 0, c: 0 };
@@ -118,6 +143,7 @@
     if (bug === 'undo-broken') return;
     const u = undo.pop();
     if (!u) return;
+    if (bug === 'paste-undo-broken' && u.paste) return;
     data[u.r][u.c] = u.old;
     if (sel.r === u.r && sel.c === u.c) ed.value = u.old;
     drawGrid();
@@ -132,28 +158,45 @@
     drawGrid();
   });
   ed.addEventListener('input', () => { if (!editing) startEdit(); });
+  ed.addEventListener('paste', (e) => {
+    e.preventDefault();
+    undo.push({ r: sel.r, c: sel.c, old: data[sel.r][sel.c], paste: true });
+    data[sel.r][sel.c] = e.clipboardData.getData('text/plain');
+    ed.value = data[sel.r][sel.c];
+    drawGrid();
+  });
+  // A click outside the sheet commits what is being typed and closes the editor.
+  document.addEventListener('mousedown', (e) => {
+    if (!editing || e.target === grid || e.target === ed || bug === 'editor-stuck') return;
+    commit();
+  });
 
   // ---- schedule ------------------------------------------------------------------------------------------------
   const PX = 64, T0 = 8;
   const tl = document.getElementById('tl');
   const t = tl.getContext('2d');
   const layer = document.getElementById('layer');
-  const bookings = [
-    { label: 'Customer call', hour: 16, row: 0 },
-    { label: 'Review', hour: 9, row: 1 },
-    { label: 'Planning', hour: 11, row: 2 },
-  ].map((b) => ({ ...b, px: (b.hour - T0) * PX }));
+  const bookings = [];
   let dragging = null;
+  let rangeDrag = null; // a range being drawn on an empty slot
+  let created = 0;
   const pad = (n) => String(n).padStart(2, '0');
   const iso = (h) => '2026-12-11T' + pad(h) + ':00';
   const snap = (px) => Math.max(T0, Math.min(18, Math.round(T0 + px / PX)));
 
-  const lis = bookings.map((b) => {
+  const lis = [];
+  function addBooking(label, hour, row) {
+    bookings.push({ label, hour, row, px: (hour - T0) * PX });
     const li = document.createElement('li');
-    li.textContent = b.label;
+    li.textContent = label;
     layer.appendChild(li);
-    return li;
-  });
+    lis.push(li);
+    syncOne(bookings.length - 1);
+  }
+  addBooking('Customer call', 16, 0);
+  addBooking('Review', 9, 1);
+  addBooking('Planning', 11, 2);
+  const rowAt = (y) => Math.max(0, Math.min(2, Math.floor((y - 8) / 36)));
 
   function drawTimeline() {
     t.clearRect(0, 0, tl.width, tl.height);
@@ -170,14 +213,21 @@
       t.fillStyle = '#cde';
       t.fillRect(b.px, y, 120, 28);
     });
+    if (rangeDrag) {
+      t.fillStyle = '#fc8';
+      t.fillRect(Math.min(rangeDrag.x0, rangeDrag.x1), rangeDrag.row * 36 + 8, Math.abs(rangeDrag.x1 - rangeDrag.x0), 28);
+    }
+  }
+
+  function syncOne(i) {
+    const b = bookings[i];
+    const li = lis[i];
+    li.setAttribute('data-start', iso(snap(b.px)));
+    li.style.transform = 'translate(' + Math.round(b.px) + 'px, ' + (b.row * 36 + 8) + 'px)';
   }
 
   function syncLayer() {
-    bookings.forEach((b, i) => {
-      const li = lis[i];
-      li.setAttribute('data-start', iso(snap(b.px)));
-      li.style.transform = 'translate(' + Math.round(b.px) + 'px, ' + (b.row * 36 + 8) + 'px)';
-    });
+    bookings.forEach((b, i) => syncOne(i));
   }
 
   function render() {
@@ -188,16 +238,31 @@
   tl.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     const i = bookings.findIndex((b) => e.offsetX >= b.px && e.offsetX <= b.px + 120 && e.offsetY >= b.row * 36 + 8 && e.offsetY <= b.row * 36 + 36);
-    if (i < 0) return;
+    if (i < 0) {
+      rangeDrag = { x0: e.offsetX, x1: e.offsetX, row: rowAt(e.offsetY) };
+      return;
+    }
     dragging = { i, x0: e.clientX, orig: bookings[i].px };
   });
   window.addEventListener('mousemove', (e) => {
+    if (rangeDrag) {
+      rangeDrag.x1 = e.clientX - tl.getBoundingClientRect().left;
+      drawTimeline();
+      return;
+    }
     if (!dragging) return;
     bookings[dragging.i].px = Math.max(0, Math.min(tl.width - 120, dragging.orig + (e.clientX - dragging.x0)));
     drawTimeline();
     if (live) syncLayer();
   });
   window.addEventListener('mouseup', () => {
+    if (rangeDrag) {
+      const r = rangeDrag;
+      rangeDrag = null;
+      if (Math.abs(r.x1 - r.x0) >= 10) addBooking('Drawn ' + ++created, snap(Math.min(r.x0, r.x1)), r.row);
+      drawTimeline();
+      return;
+    }
     if (!dragging) return;
     const b = bookings[dragging.i];
     dragging = null;
@@ -213,6 +278,32 @@
     }
     b.px = (snap(b.px) - T0) * PX;
     render();
+  });
+
+  // ---- dialogs -------------------------------------------------------------------------------------------------
+  const dlg = document.getElementById('dlg');
+  let dlgFor = null;
+  function openDialog(f) {
+    dlgFor = f;
+    dlg.setAttribute('aria-label', f.type === 'item' ? 'Booking' : 'New booking');
+    document.getElementById('dlgtext').textContent = f.type === 'item' ? bookings[f.i].label : 'Create a booking';
+    dlg.hidden = false;
+  }
+  function closeDialog(byEsc) {
+    if (dlg.hidden) return;
+    if (byEsc && bug === 'dialog-stuck' && dlgFor.type === 'item') return;
+    dlg.hidden = true;
+    if (dlgFor.type === 'item' && byEsc && bug === 'dialog-mutates') {
+      lis[dlgFor.i].setAttribute('data-start', iso(snap(bookings[dlgFor.i].px) + 1));
+    }
+    if (dlgFor.type === 'new' && byEsc && bug === 'create-on-cancel') addBooking('Created', dlgFor.hour, dlgFor.row), render();
+    tl.focus();
+  }
+  document.getElementById('dlgcancel').addEventListener('click', () => closeDialog(false));
+  tl.addEventListener('dblclick', (e) => {
+    const i = bookings.findIndex((b) => e.offsetX >= b.px && e.offsetX <= b.px + 120 && e.offsetY >= b.row * 36 + 8 && e.offsetY <= b.row * 36 + 36);
+    if (i >= 0) openDialog({ type: 'item', i });
+    else openDialog({ type: 'new', hour: snap(e.offsetX), row: rowAt(e.offsetY) });
   });
 
   // ---- context menu --------------------------------------------------------------------------------------------
@@ -237,7 +328,13 @@
   // ---- keys ----------------------------------------------------------------------------------------------------
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!menu.hidden) closeMenu();
+      if (!dlg.hidden) closeDialog(true);
+      else if (rangeDrag) {
+        if (bug !== 'drag-create-commits') {
+          rangeDrag = null;
+          drawTimeline();
+        }
+      } else if (!menu.hidden) closeMenu();
       else if (dragging) {
         if (bug === 'drag-commits' || bug === 'drag-commits-late') return;
         bookings[dragging.i].px = dragging.orig;
@@ -255,6 +352,15 @@
       if (bug !== 'ime-enter-commits' && (e.isComposing || e.keyCode === 229)) return;
       e.preventDefault();
       commit();
+      return;
+    }
+    if (e.key.startsWith('Arrow') && !editing && document.activeElement === ed) {
+      e.preventDefault();
+      if (bug === 'arrow-edits') data[sel.r][sel.c] += '>';
+      const d = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] }[e.key];
+      sel = { r: Math.max(0, Math.min(data.length - 1, sel.r + d[0])), c: Math.max(0, Math.min(3, sel.c + d[1])) };
+      standby();
+      drawGrid();
       return;
     }
     if (e.key === 'Tab' && document.activeElement === ed) {

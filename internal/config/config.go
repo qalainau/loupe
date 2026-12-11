@@ -23,6 +23,7 @@ type File struct {
 	AutoInputs      *bool                   `yaml:"auto_inputs" json:"auto_inputs"`
 	Probe           *bool                   `yaml:"probe" json:"probe"`
 	ProbeCommit     *bool                   `yaml:"probe_commit" json:"probe_commit"`
+	ProbeBudgetSec  int                     `yaml:"probe_budget_sec" json:"probe_budget_sec"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	Looks     *manifest.Looks  `yaml:"looks,omitempty" json:"looks,omitempty"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
@@ -58,6 +59,7 @@ type TargetEntry struct {
 	AutoInputs      *bool             `yaml:"auto_inputs" json:"auto_inputs"`
 	Probe           *bool             `yaml:"probe" json:"probe"`
 	ProbeCommit     *bool             `yaml:"probe_commit" json:"probe_commit"`
+	ProbeBudgetSec  int               `yaml:"probe_budget_sec" json:"probe_budget_sec"`
 	Viewports []audit.Viewport `yaml:"viewports" json:"viewports"`
 	IgnoreSelectors []string `yaml:"ignore_selectors" json:"ignore_selectors"`
 	Name        string            `yaml:"name" json:"name"`
@@ -286,6 +288,9 @@ func (f *File) ApplyToOptions(opts *audit.Options, setFlags map[string]bool) {
 	if !setFlags["probe-commit"] && f.ProbeCommit != nil {
 		opts.ProbeCommit = *f.ProbeCommit
 	}
+	if !setFlags["probe-budget"] && f.ProbeBudgetSec > 0 {
+		opts.ProbeBudgetSec = f.ProbeBudgetSec
+	}
 	if !setFlags["read-only"] && f.ReadOnly {
 		opts.ReadOnly = true
 	}
@@ -420,6 +425,9 @@ func (f *File) BuildTargets(base audit.Options, setFlags map[string]bool) []Reso
 		}
 		if !setFlags["probe-commit"] && te.ProbeCommit != nil {
 			o.ProbeCommit = *te.ProbeCommit
+		}
+		if !setFlags["probe-budget"] && te.ProbeBudgetSec > 0 {
+			o.ProbeBudgetSec = te.ProbeBudgetSec
 		}
 		if !setFlags["read-only"] && te.ReadOnly != nil {
 			o.ReadOnly = *te.ReadOnly

@@ -209,6 +209,7 @@ func runCheck(args []string) error {
 	fs.BoolVar(&opts.AutoInputs, "auto-inputs", true, "Test discovered editable fields in an isolated offline replay")
 	fs.BoolVar(&opts.Probe, "probe", false, "Probe editable canvases and grids: Esc cancels typing and drags, context menus close and give focus back (changes the page, runs last)")
 	fs.BoolVar(&opts.ProbeCommit, "probe-commit", false, "With --probe, also type a value, commit it with Enter and undo it (changes the data the page shows)")
+	fs.IntVar(&opts.ProbeBudgetSec, "probe-budget", 0, "With --probe, the fixed waiting time in seconds one page may use for the probe (default 45); checks that do not fit are skipped")
 	fs.BoolVar(&opts.ReadOnly, "read-only", false, "Production safety guard: block POST/PUT/PATCH/DELETE requests during capture")
 	fs.BoolVar(&opts.SessionCache, "session-cache", true, "Cache login session cookies in .loupe/sessions/ (0600)")
 	fs.BoolVar(&opts.Snapshots, "snapshots", false, "Always save MHTML DOM snapshots (default: saved on FAIL and on the first 20 WARN shots of a run)")
