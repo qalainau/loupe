@@ -95,14 +95,40 @@ func SaveText(ctx context.Context, a SaveArgs) (string, error) {
 	if err := writeChecked(path, out); err != nil {
 		return "", err
 	}
-	verb := fmt.Sprintf("appended %d lines to routes:", res.added)
+	verb := fmt.Sprintf("appended %d lines", res.added)
 	if res.replaced > 0 {
 		verb = fmt.Sprintf("replaced %d lines with %d (same route and name)", res.replaced, res.added)
 	}
 	if created {
-		verb = "created with " + fmt.Sprintf("%d lines of routes:", res.added)
+		verb = fmt.Sprintf("created the file with %d lines of routes", res.added)
 	}
-	return fmt.Sprintf("%ssaved %s: %s", prefix, path, verb), nil
+	return fmt.Sprintf("%ssaved %q on %s: %s (%s now has %s)", prefix, name, a.Route, verb, filepath.Base(path), plural(countScenarios(out), "scenario")), nil
+}
+
+// countScenarios counts the routes: entries of a config that have steps.
+func countScenarios(src []byte) int {
+	var doc struct {
+		Routes []struct {
+			Steps []any `yaml:"steps"`
+		} `yaml:"routes"`
+	}
+	if yaml.Unmarshal(src, &doc) != nil {
+		return 0
+	}
+	n := 0
+	for _, r := range doc.Routes {
+		if len(r.Steps) > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", noun)
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // writeChecked writes out next to path, validates the config in that copy, and only then moves it into place.

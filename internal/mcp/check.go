@@ -24,7 +24,7 @@ type CheckArgs struct {
 	Resource    string          `json:"resource"`
 	Routes      json.RawMessage `json:"routes"` // "a,b" or ["a","b"]
 	Probe       *bool           `json:"probe"`
-	Detail      string          `json:"detail"` // "" or "failed"
+	Detail      string          `json:"detail"` // "", "failed" or "scenarios"
 	AutoInputs  *bool           `json:"auto_inputs"`
 	Dark        *bool           `json:"dark"`
 	Mobile      *bool           `json:"mobile"`
@@ -68,8 +68,8 @@ func CheckText(ctx context.Context, a CheckArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if a.Detail != "" && a.Detail != "failed" {
-		return "", fmt.Errorf(`detail must be "failed" or empty`)
+	if a.Detail != "" && a.Detail != "failed" && a.Detail != "scenarios" {
+		return "", fmt.Errorf(`detail must be one of: "failed" (the findings of FAIL and WARN shots), "scenarios" (one line per scenario), or empty`)
 	}
 	cfg, path, err := config.Load(a.Config)
 	if err != nil {
@@ -144,9 +144,23 @@ func CheckText(ctx context.Context, a CheckArgs) (string, error) {
 		return "", err
 	}
 	text := summary.Check(rep, version)
-	if a.Detail == "failed" {
+	if line, _ := summary.Scenarios(rep, 0); line != "" {
+		// Right after the PASS/WARN/FAIL line (the second line of the summary).
+		parts := strings.SplitAfterN(text, "\n", 3)
+		if len(parts) == 3 {
+			text = parts[0] + parts[1] + line + "\n" + parts[2]
+		} else {
+			text += line + "\n"
+		}
+	}
+	switch a.Detail {
+	case "failed":
 		if d := summary.Detail(rep, 10); d != "" {
 			text += "details:\n" + d
+		}
+	case "scenarios":
+		if _, lines := summary.Scenarios(rep, 60); lines != "" {
+			text += "scenarios:\n" + lines
 		}
 	}
 	return text, nil

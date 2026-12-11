@@ -23,13 +23,13 @@ func tool(name, desc string, properties props, required ...string) props {
 func toolList() []props {
 	return []props{
 		tool("loupe_check",
-			"Run Loupe over the app (screenshots, layout/looks/editing checks, your scenarios) and return a short summary with the report and contact sheet paths. detail \"failed\" adds the findings of FAIL/WARN shots (10 lines each).",
+			"Run Loupe over the app (screenshots, layout/looks/editing checks, your scenarios) and return a short summary with the report and contact sheet paths. The summary counts the scenarios of loupe.yaml (scenarios: N ran). detail \"failed\" adds the findings of FAIL/WARN shots (10 lines each); detail \"scenarios\" lists every scenario with its result (60 lines at most).",
 			props{
 				"config":      configProp,
 				"url":         str("Base URL to inspect (instead of a config)"),
 				"routes":      str("Comma-separated routes to check instead of auto-discovery (also accepts an array)"),
 				"probe":       flag("Also probe editable canvases and grids (changes the page)"),
-				"detail":      str(`"failed" to list the findings of FAIL and WARN shots`),
+				"detail":      str(`"failed" to list the findings of FAIL and WARN shots, "scenarios" to list each scenario and its result`),
 				"out_dir":     str("Output directory (default .loupe/latest)"),
 				"cmd":         str("Optional local command to start the app before capture"),
 				"resource":    str("Optional resource slug to inspect"),
@@ -50,19 +50,22 @@ func toolList() []props {
 				"limit":  props{"type": "integer", "description": "Most pages to open (default 60)"},
 			}),
 		tool("loupe_inspect",
-			"One page as a scenario author needs it: fields (name, label, type, required, limits, short stable selector), buttons, editable surfaces and its existing scenarios. At most 4 KB; the reply says how to page through the rest.",
+			"One page as a scenario author needs it: fields (name, label, type, required, limits, current value, short stable selector; a label shared by several controls is marked), buttons, editable surfaces, the first rows of its table and its existing scenarios. At most 4 KB; the reply says how to page through the rest.",
 			props{
 				"config":  configProp,
 				"url":     str("Base URL (instead of a config)"),
 				"route":   str("Path of the page, for example /shop/products/create"),
-				"section": str(`"fields" or "buttons" to list only that part, from offset`),
+				"section": str(`"fields", "buttons" or "table" to list only that part (fields and buttons from offset)`),
 				"offset":  props{"type": "integer", "description": "First entry to show with section"},
 			}, "route"),
 		tool("loupe_steps",
-			"Cheat sheet of the step actions you can use in a scenario and the keys each needs.",
-			props{}),
+			"Cheat sheet of the step actions you can use in a scenario and the keys each takes (name an element with selector, label or text; there is no target key). Default: the everyday group (basic). group lists another group of actions; action explains one action with an example.",
+			props{
+				"group":  str(`basic (default: typing, clicking, waiting, everyday assertions), forms (remembered values, outputs, cleanup), records (record lists, order, attachments), network (slow/blocked/held requests), history (back, reload, scroll, second tab)`),
+				"action": str("One action to describe in detail, for example select"),
+			}),
 		tool("loupe_try",
-			"Run one scenario once without saving it. Returns PASS, or the failing step with the reason, the last screenshot path and the page's JS exceptions and HTTP errors. A wrong action or missing key is reported before anything runs.",
+			"Run one scenario once without saving it. Returns PASS, or the failing step with the reason, the last screenshot path and the page's JS exceptions and HTTP errors. A wrong action or missing key is reported before anything runs. The steps really act on the app: a submit or click creates, changes or deletes real data; set read_only: true in the config to block writes. A label or text that matches several elements fails the step.",
 			props{
 				"config": configProp,
 				"url":    str("Base URL (instead of a config)"),
@@ -71,7 +74,7 @@ func toolList() []props {
 				"name":   str("Optional scenario name"),
 			}, "route", "steps"),
 		tool("loupe_save",
-			"Add a scenario to the routes: list of loupe.yaml. Existing content, comments and order are kept; a scenario with the same route and name is replaced. run:true runs it first and saves only a PASS. Creates loupe.yaml when it does not exist (url required then).",
+			"Add a scenario to the routes: list of loupe.yaml. Existing content, comments and order are kept; a scenario with the same route and name is replaced. run:true runs it first (it really acts on the app, so a submit writes data; read_only: true in the config blocks writes) and saves only a PASS. Creates loupe.yaml when it does not exist (url required then).",
 			props{
 				"config": configProp,
 				"url":    str("Base URL, needed only to create a new loupe.yaml or to run without one"),

@@ -146,7 +146,13 @@ func callTool(ctx context.Context, name string, args json.RawMessage) (text stri
 			text, err = InspectText(ctx, a)
 		}
 	case "loupe_steps":
-		text = stepsTable()
+		var a struct {
+			Group  string `json:"group"`
+			Action string `json:"action"`
+		}
+		if err = decode(&a); err == nil {
+			text, err = StepsText(a.Group, a.Action)
+		}
 	case "loupe_try":
 		var a TryArgs
 		if err = decode(&a); err == nil {

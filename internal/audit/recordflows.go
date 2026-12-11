@@ -21,7 +21,7 @@ import (
 func (t *journeyTab) recordAssertion(ctx context.Context, st manifest.Step) error {
 	sel := jsStr(st.Selector)
 	if st.Action == "assert_error_message" {
-		return evalStepPromiseJS(ctx, t.cl, fmt.Sprintf(`new Promise(resolve=>{const end=Date.now()+4000;function poll(){const e=document.querySelector(%s),text=e?.innerText?.trim(),expected=%s;if(e?.checkVisibility({opacityProperty:true,visibilityProperty:true,checkOpacity:true,checkVisibilityCSS:true}) && text && (!expected||text.includes(expected)))return resolve('');if(Date.now()>end)return resolve('expected visible validation message with text');setTimeout(poll,30)}poll()})`, sel, jsStr(st.Value)))
+		return evalStepPromiseJS(ctx, t.cl, fmt.Sprintf(`new Promise(resolve=>{const end=Date.now()+4000;function poll(){const e=document.querySelector(%s),text=e?.innerText?.trim(),expected=%s;if(e?.checkVisibility({opacityProperty:true,visibilityProperty:true,checkOpacity:true,checkVisibilityCSS:true}) && text && (!expected||text.includes(expected)))return resolve('');if(Date.now()>end)return resolve('expected visible validation message'+(expected?' containing '+JSON.stringify(expected):'')+', got '+(!e?'no element for the selector':JSON.stringify((text||'').slice(0,80))+(e.checkVisibility({opacityProperty:true,visibilityProperty:true,checkOpacity:true,checkVisibilityCSS:true})?'':' (not visible)')));setTimeout(poll,30)}poll()})`, sel, jsStr(st.Value)))
 	}
 	if st.Action == "assert_unique" || st.Action == "require_unique" {
 		var n int

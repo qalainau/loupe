@@ -22,25 +22,42 @@ func elementCenter(ctx context.Context, cl *cdp.Client, sel, label, text string)
 func elementPoint(ctx context.Context, cl *cdp.Client, sel, label, text, position string) (point, error) {
 	expr := fmt.Sprintf(`(() => {
 		%s
-		const el = findEl(%s, %s, %s);
-		if (!el) return JSON.stringify({ err: 'element not found' });
+		const found = resolveEl(%s, %s, %s);
+		if (found.err) return JSON.stringify({ err: found.err });
+		const el = found.el;
+		if (!el) return JSON.stringify({ err: 'element not found' + (%s ? ': selector ' + %s : %s ? ': label "' + %s + '"' : %s ? ': text "' + %s + '"' : '') });
 		el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 		const pos=%s;
-        function point() {
-            const r=el.getBoundingClientRect();
-            const left=Math.max(0,r.left), right=Math.min(innerWidth,r.right), top=Math.max(0,r.top), bottom=Math.min(innerHeight,r.bottom);
-            if (left>=right || top>=bottom || el.matches(':disabled')) return null;
-            const x=pos==='left'?left+Math.min(2,(right-left)/2):pos==='right'?right-Math.min(2,(right-left)/2):(left+right)/2;
-            const y=pos==='top'?top+Math.min(2,(bottom-top)/2):pos==='bottom'?bottom-Math.min(2,(bottom-top)/2):(top+bottom)/2;
-            return el.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
-        }
-        let hit=point();
-        if (!hit) {
-            el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
-            hit=point();
-        }
-        return JSON.stringify(hit || {err:'target is hidden, disabled or covered'});
-	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text), jsStr(position))
+		let why = '';
+		function point() {
+			why = '';
+			if (el.matches(':disabled')) { why = 'target is disabled'; return null; }
+			if (!el.getClientRects().length) {
+				let hidden = el;
+				while (hidden && getComputedStyle(hidden).display !== 'none') hidden = hidden.parentElement;
+				why = 'target is not visible (display:none' + (hidden && hidden !== el ? ' on <' + hidden.tagName.toLowerCase() + '>' : '') + ')';
+				return null;
+			}
+			if (getComputedStyle(el).visibility === 'hidden') { why = 'target is not visible (visibility:hidden)'; return null; }
+			const r=el.getBoundingClientRect();
+			const left=Math.max(0,r.left), right=Math.min(innerWidth,r.right), top=Math.max(0,r.top), bottom=Math.min(innerHeight,r.bottom);
+			if (left>=right || top>=bottom) { why = 'target is not visible (' + (r.width && r.height ? 'outside the window' : 'zero size') + ')'; return null; }
+			const x=pos==='left'?left+Math.min(2,(right-left)/2):pos==='right'?right-Math.min(2,(right-left)/2):(left+right)/2;
+			const y=pos==='top'?top+Math.min(2,(bottom-top)/2):pos==='bottom'?bottom-Math.min(2,(bottom-top)/2):(top+bottom)/2;
+			const top_ = document.elementFromPoint(x,y);
+			if (el.contains(top_)) return {x,y};
+			why = 'target is covered by ' + (top_ ? describeEl_(top_) : 'nothing (outside the window)');
+			return null;
+		}
+		let hit=point();
+		if (!hit && !/disabled|display:none/.test(why)) {
+			el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+			hit=point();
+		}
+		if (hit) return JSON.stringify(hit);
+		if (%s === SUBMIT_TARGET && elText_(el)) why += '; try {"action":"click","text":"' + elText_(el) + '"}';
+		return JSON.stringify({err: why});
+	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text), jsStr(sel), jsStr(sel), jsStr(label), jsStr(label), jsStr(text), jsStr(text), jsStr(position), jsStr(sel))
 
 	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
 		"expression":    expr,

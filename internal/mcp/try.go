@@ -85,6 +85,7 @@ func runScenario(ctx context.Context, t *target, route, name string, steps []man
 	opts.Personas, opts.Peers, opts.Persona, opts.Skip = nil, nil, "", nil
 	opts.Affected, opts.All, opts.Resource = false, false, ""
 	opts.Concurrency, opts.OutDir = 1, dir
+	opts.StrictTargets = true
 	rep, err := audit.Run(ctx, opts)
 	if err != nil {
 		return "", err

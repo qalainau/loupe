@@ -281,12 +281,25 @@ func readJS(ctx context.Context, cl *cdp.Client, expression string, out any) err
 	}
 	var wrap struct {
 		Result           struct{ Value json.RawMessage }
-		ExceptionDetails json.RawMessage
+		ExceptionDetails struct {
+			Text      string
+			Exception struct{ Description string }
+		}
 	}
 	if err = json.Unmarshal(raw, &wrap); err != nil {
 		return err
 	}
-	if len(wrap.ExceptionDetails) > 0 || len(wrap.Result.Value) == 0 {
+	if wrap.ExceptionDetails.Text != "" || wrap.ExceptionDetails.Exception.Description != "" {
+		reason := wrap.ExceptionDetails.Exception.Description
+		if reason == "" {
+			reason = wrap.ExceptionDetails.Text
+		}
+		if i := strings.IndexByte(reason, '\n'); i >= 0 {
+			reason = reason[:i]
+		}
+		return fmt.Errorf("could not inspect replay state: %s", reason)
+	}
+	if len(wrap.Result.Value) == 0 {
 		return fmt.Errorf("could not inspect replay state")
 	}
 	return json.Unmarshal(wrap.Result.Value, out)

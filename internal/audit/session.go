@@ -24,6 +24,15 @@ type InspectField struct {
 	Required    bool     `json:"required"`
 	Constraints []string `json:"constraints"`
 	Selector    string   `json:"selector"`
+	Value       string   `json:"value"`            // the current value, cut at 40 characters ("" for a password)
+	LabelShared bool     `json:"label_not_unique"` // another visible control has the same label, so label: cannot name this one
+}
+
+// InspectTable is the first data table of a page: its headers and first rows.
+type InspectTable struct {
+	Headers []string   `json:"headers"`
+	Total   int        `json:"total"`
+	Rows    [][]string `json:"rows"`
 }
 
 // InspectButton is a button-like control of a page.
@@ -51,9 +60,11 @@ type PageInspect struct {
 	Surfaces       []InspectSurface `json:"surfaces"`
 	Unstable       int              `json:"unstable"`        // controls left out because no short stable selector exists
 	UnstableFields int              `json:"unstable_fields"` // the same, form controls only
-	Create         []string         `json:"create"`          // same-origin links ending in /create
-	Edit           []string         `json:"edit"`            // first same-origin link ending in /edit
-	Nav            []string         `json:"nav"`             // links inside navigation landmarks
+	UnstableItems  []string         `json:"unstable_items"`  // the first few of them, by label or role
+	Table          *InspectTable    `json:"table"`
+	Create         []string         `json:"create"` // same-origin links ending in /create
+	Edit           []string         `json:"edit"`   // first same-origin link ending in /edit
+	Nav            []string         `json:"nav"`    // links inside navigation landmarks
 	Requested      string           `json:"-"`
 	Final          string           `json:"-"` // path the navigation ended on, when it differs from Requested
 }

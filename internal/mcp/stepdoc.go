@@ -11,36 +11,93 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// stepDoc documents the actions that share one set of required keys. needs holds "target" (one of selector, label or
-// text), or a single step key. Actions with no needs are not checked before a run beyond their name.
+// stepDoc documents the actions that share one set of keys. keys is what to write (selector|label|text means give
+// one of the three); needs is checked before a run. example has %s where the action goes.
 type stepDoc struct {
+	group   string
 	actions []string
+	keys    string
 	needs   []string
 	meaning string
+	example string
 }
+
+// stepGroups are the groups of loupe_steps in the order they are offered; the first is the default.
+var stepGroups = []struct{ name, about string }{
+	{"basic", "typing, clicking, waiting, everyday assertions"},
+	{"forms", "remembered values, outputs, cleanup, paste"},
+	{"records", "record lists, order, attachments"},
+	{"network", "slow/blocked/held requests"},
+	{"history", "back, reload, scroll, second tab"},
+}
+
+const (
+	exTarget = `{"action":"%s","label":"Name"}`
+	exValue  = `{"action":"%s","value":"..."}`
+	exSel    = `{"action":"%s","selector":"#id"}`
+)
 
 // stepDocs must list every action of the switch in internal/audit/steps.go (a test reads that file to be sure).
 var stepDocs = []stepDoc{
-	{[]string{"goto", "revisit", "slow_network", "block_network"}, []string{"value"}, "path / URL pattern"},
-	{[]string{"click", "dblclick", "right_click", "check", "uncheck"}, []string{"target"}, "click / toggle"},
-	{[]string{"submit"}, nil, "click submit"},
-	{[]string{"fill"}, []string{"target"}, "set the value"},
-	{[]string{"select"}, []string{"target", "value"}, "pick the option"},
-	{[]string{"type"}, []string{"value"}, "keys (target optional)"},
-	{[]string{"press"}, nil, "key combo, default Enter"},
-	{[]string{"drag"}, []string{"target"}, "dx,dy or to_selector"},
-	{[]string{"wheel", "scroll"}, nil, "dx,dy / value=top|bottom|px"},
-	{[]string{"wait_text", "assert_text", "assert_no_text", "assert_url"}, []string{"value"}, "page text / URL part"},
-	{[]string{"wait_selector", "wait_visible", "wait_hidden", "assert_selector"}, []string{"selector"}, "element state"},
-	{[]string{"assert_value", "assert_valid", "assert_invalid"}, []string{"target"}, "equals value / validity"},
-	{[]string{"assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected"}, []string{"selector"}, "control state"},
-	{[]string{"assert_order"}, []string{"selector", "value"}, "JSON list of children"},
-	{[]string{"assert_inside"}, []string{"selector", "to_selector"}, "is inside"},
-	{[]string{"eval", "assert_eval", "wait_fn", "stays"}, []string{"value"}, "JS (stays: duration_ms)"},
-	{[]string{"clear_network", "assert_no_overflow", "snap", "looks"}, nil, "snap: name"},
-	{[]string{"remember_value", "assert_original_value", "require_change", "view_link", "arm_cleanup"}, []string{"selector"}, "-"},
-	{[]string{"open_tab"}, []string{"name"}, "then tab: name"},
-	{[]string{"remember_records", "reveal_record", "assert_records", "assert_error_message", "require_record_keys", "require_unique", "assert_unique", "remember_record_order", "assert_record_order", "assert_attachments", "attach_image", "drag_cancel", "remember_form_values", "assert_form_values", "assert_form_changed", "remember_location", "assert_location", "assert_link_location", "history_back", "history_forward", "reload_page", "remember_scroll", "assert_scroll", "confirm_cleanup", "require_visible", "require_new_values", "wait_output", "remember_output", "assert_same_output", "assert_output", "assert_focus", "ime_commit", "paste", "select_all", "mark_retry", "mark_requests", "assert_request", "assert_no_request", "assert_request_count", "mark_document", "assert_reloaded", "assert_same_document", "lose_response", "assert_response_lost", "assert_response_status", "hold_record_response", "hold_response", "wait_held", "release_response"}, nil, "README"},
+	{"basic", []string{"goto", "revisit"}, "value", []string{"value"}, "path or URL (revisit: reopen it in a fresh page)", `{"action":"%s","value":"/shop/products"}`},
+	{"basic", []string{"click", "dblclick", "right_click", "check", "uncheck"}, "selector|label|text", []string{"target"}, "click / toggle", `{"action":"%s","text":"Create"}`},
+	{"basic", []string{"submit"}, "(none) or selector|label|text", nil, "press the page's submit button", `{"action":"%s"}`},
+	{"basic", []string{"fill"}, "selector|label|text, value", []string{"target"}, "set the value", `{"action":"fill","label":"Name","value":"Blue widget"}`},
+	{"basic", []string{"select"}, "selector|label|text, value", []string{"target", "value"}, "pick the option by text or value (<select>, or a button/combobox that opens a list)", `{"action":"%s","label":"Brand","value":"DuBuque Ltd"}`},
+	{"basic", []string{"type", "press"}, "value (+ selector|label|text)", nil, "type: keys into the focused or named field; press: key combo, default Enter", `{"action":"press","value":"Tab"}`},
+	{"basic", []string{"wheel", "scroll"}, "dx,dy / value=top|bottom|px (+ selector)", nil, "scroll", `{"action":"scroll","value":"bottom"}`},
+	{"basic", []string{"drag"}, "selector|label|text, to_selector or dx,dy", []string{"target"}, "drag it onto to_selector, or by dx,dy pixels", `{"action":"%s","selector":"#a","to_selector":"#b"}`},
+	{"basic", []string{"wait_text", "assert_text", "assert_no_text", "assert_url"}, "value", []string{"value"}, "page text / part of the URL", `{"action":"%s","value":"Saved"}`},
+	{"basic", []string{"wait_selector", "wait_visible", "wait_hidden", "assert_selector"}, "selector", []string{"selector"}, "element exists / is shown / is hidden", exSel},
+	{"basic", []string{"assert_value"}, "selector|label|text, value", []string{"target"}, "field equals value", `{"action":"%s","label":"Slug","value":"blue-widget"}`},
+	{"basic", []string{"assert_valid", "assert_invalid"}, "selector|label|text", []string{"target"}, "field passes / fails the browser's validation", `{"action":"%s","label":"Price"}`},
+	{"basic", []string{"assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected"}, "selector", []string{"selector"}, "control state", exSel},
+	{"basic", []string{"assert_order"}, "selector (the parent), value", []string{"selector", "value"}, "children appear in this order; value is a JSON list of selectors", `{"action":"%s","selector":"ul#items","value":"[\"#a\",\"#b\"]"}`},
+	{"basic", []string{"assert_inside"}, "selector, to_selector", []string{"selector", "to_selector"}, "selector is inside to_selector", `{"action":"%s","selector":"#card","to_selector":"#column-2"}`},
+	{"basic", []string{"eval", "assert_eval", "wait_fn", "stays"}, "value (stays: + duration_ms)", []string{"value"}, "JS; assert_eval / wait_fn need it truthy, stays: truthy for duration_ms", `{"action":"assert_eval","value":"document.title.includes('Orders')"}`},
+	{"basic", []string{"snap", "looks"}, "name (optional)", nil, "screenshot / looks checks at this point", `{"action":"%s","name":"after-save"}`},
+	{"basic", []string{"assert_no_overflow"}, "(none)", nil, "no horizontal scrollbar", `{"action":"%s"}`},
+
+	{"forms", []string{"remember_value", "assert_original_value"}, "selector", []string{"selector"}, "remember a field's value / assert it is unchanged", exSel},
+	{"forms", []string{"require_change"}, "selector, value", []string{"selector", "value"}, "SKIPPED unless the field's value differs from value", `{"action":"%s","selector":"#qty","value":"5"}`},
+	{"forms", []string{"remember_form_values", "assert_form_values", "assert_form_changed"}, "(selector = the form, optional)", nil, "remember the form's values / assert they are the same / assert they differ", `{"action":"%s","selector":"form"}`},
+	{"forms", []string{"require_new_values"}, "value", []string{"value"}, "value is JSON {\"selector\":\"current value\"}; SKIPPED unless one differs", `{"action":"%s","value":"{\"#name\":\"Old name\"}"}`},
+	{"forms", []string{"require_visible"}, "selector", []string{"selector"}, "SKIPPED unless the element is shown", exSel},
+	{"forms", []string{"wait_output", "assert_output"}, "selector, value (assert_output: + duration_ms)", []string{"selector", "value"}, "an output's text equals value (wait_output waits up to 4 s; assert_output with duration_ms keeps checking)", `{"action":"%s","selector":"#total","value":"120"}`},
+	{"forms", []string{"remember_output", "assert_same_output"}, "selector", []string{"selector"}, "remember an output; later assert it is the same for the same inputs", exSel},
+	{"forms", []string{"assert_focus", "select_all"}, "selector", []string{"selector"}, "the element has the focus / select its text", exSel},
+	{"forms", []string{"paste", "ime_commit"}, "selector, value", []string{"selector", "value"}, "paste value / type value as an IME composition then press Enter", `{"action":"%s","selector":"#note","value":"hello"}`},
+	{"forms", []string{"arm_cleanup"}, "selector (+ value, to_selector, cleanup_guard)", []string{"selector"}, "after the run open path value (optional) and click selector, e.g. a delete button; cleanup_guard {absent, values} checks it is the test record", `{"action":"%s","selector":"#delete","value":"/orders/5/edit"}`},
+	{"forms", []string{"confirm_cleanup"}, "(none)", nil, "the cleanup guard is satisfied", `{"action":"%s"}`},
+
+	{"records", []string{"remember_records", "reveal_record", "assert_records"}, "selector (a row), record, value", []string{"selector", "record"}, "record: {key, field, target, neighbor, viewport?}. remember_records stores every row's field; assert_records expects target's field = value and the others unchanged; reveal_record scrolls target into view", `{"action":"%s","selector":".row","record":{"key":"data-id","field":"input","target":"3","neighbor":"4"},"value":"New"}`},
+	{"records", []string{"remember_record_order", "assert_record_order"}, "selector, value (attribute, optional)", []string{"selector"}, "remember the order of the records (value = attribute naming each one, else its text) / assert it is the same", `{"action":"%s","selector":".row","value":"data-id"}`},
+	{"records", []string{"require_unique", "assert_unique"}, "selector", []string{"selector"}, "exactly one element matches", exSel},
+	{"records", []string{"require_record_keys"}, "selector, name, text (+ value)", []string{"selector", "name", "text"}, "records named name and text exist; value = attribute holding the key", `{"action":"%s","selector":".row","name":"3","text":"4","value":"data-id"}`},
+	{"records", []string{"assert_error_message"}, "selector (+ value)", []string{"selector"}, "a visible validation message (containing value) appears at selector", `{"action":"%s","selector":".error","value":"required"}`},
+	{"records", []string{"assert_attachments"}, "selector, name, value", []string{"selector", "name", "value"}, "value = JSON list of the attribute name of each attachment", `{"action":"%s","selector":".file","name":"data-name","value":"[\"loupe-a.png\"]"}`},
+	{"records", []string{"attach_image"}, "selector, value", []string{"selector", "value"}, "put a test image (loupe-a.png or loupe-b.png) in the file input selector", `{"action":"%s","selector":"input[type=file]","value":"loupe-a.png"}`},
+	{"records", []string{"drag_cancel"}, "selector, position, (value, name)", []string{"selector", "position"}, "start a drag and cancel it; position = escape | outside (value = selector outside) | autoscroll (value = the scroll container); name = selector shown while dragging", `{"action":"%s","selector":".row","position":"escape"}`},
+
+	{"network", []string{"slow_network", "block_network"}, "value (+ duration_ms)", []string{"value"}, "delay (duration_ms, default 500) / block the requests whose URL contains value", `{"action":"%s","value":"/api/search"}`},
+	{"network", []string{"clear_network"}, "(none)", nil, "remove slow/block rules", `{"action":"%s"}`},
+	{"network", []string{"mark_requests"}, "(request optional)", nil, "start counting requests (request {method, path} narrows them)", `{"action":"%s","request":{"method":"POST","path":"/save"}}`},
+	{"network", []string{"mark_retry"}, "request", []string{"request"}, "start counting; request {method, path} is required", `{"action":"%s","request":{"method":"POST","path":"/save"}}`},
+	{"network", []string{"assert_request", "assert_no_request"}, "(duration_ms)", nil, "after mark_*: there was / was no new matching request within duration_ms (default 500)", `{"action":"%s"}`},
+	{"network", []string{"assert_request_count"}, "value (+ duration_ms)", []string{"value"}, "after mark_*: exactly value matching requests", `{"action":"%s","value":"1"}`},
+	{"network", []string{"lose_response"}, "request", []string{"request"}, "the next successful response to request {method, path with query} is dropped", `{"action":"%s","request":{"method":"POST","path":"/save"}}`},
+	{"network", []string{"assert_response_lost"}, "(none)", nil, "the response set by lose_response was dropped (waits up to 4 s)", `{"action":"%s"}`},
+	{"network", []string{"hold_response", "hold_record_response"}, "request (+ value)", []string{"request"}, "hold the response to request {path, method default GET}; value = path of a newer request that must answer first", `{"action":"%s","request":{"path":"/search?q=a"},"value":"/search?q=ab"}`},
+	{"network", []string{"wait_held"}, "(none)", nil, "the held response has arrived (waits up to 4 s)", `{"action":"%s"}`},
+	{"network", []string{"release_response"}, "(none)", nil, "let the held response through", `{"action":"%s"}`},
+	{"network", []string{"assert_response_status"}, "value", []string{"value"}, "the held response status is value (a code or 2xx)", `{"action":"%s","value":"2xx"}`},
+
+	{"history", []string{"history_back", "history_forward", "reload_page"}, "(none)", nil, "browser back / forward / reload", `{"action":"%s"}`},
+	{"history", []string{"remember_location", "assert_location"}, "(none)", nil, "remember the URL / assert the page is on it again", `{"action":"%s"}`},
+	{"history", []string{"view_link", "assert_link_location"}, "selector (view_link only)", nil, "view_link: remember where the same-origin link selector goes; assert_link_location: the page is there", `{"action":"%s","selector":"a.next"}`},
+	{"history", []string{"mark_document", "assert_reloaded", "assert_same_document"}, "(none)", nil, "mark the loaded document / assert it was reloaded / is the same one", `{"action":"%s"}`},
+	{"history", []string{"open_tab"}, "name, value (+ identity)", []string{"name"}, "open value in a second tab called name; later steps take tab: name", `{"action":"%s","name":"b","value":"/orders"}`},
+	{"history", []string{"remember_scroll", "assert_scroll"}, "(selector optional)", nil, "remember the scroll position / assert it is unchanged", `{"action":"%s","selector":".list"}`},
 }
 
 // stepKeys are the keys a step may have (the yaml tags of manifest.Step).
@@ -74,29 +131,103 @@ func allActions() []string {
 	return all
 }
 
-// stepsTable is the reply of loupe_steps.
-func stepsTable() string {
-	var b strings.Builder
-	b.WriteString("action | needs | meaning (target = selector|label|text)\n")
-	for _, d := range stepDocs {
-		needs := "-"
-		if len(d.needs) > 0 {
-			needs = strings.Join(d.needs, ",")
-		}
-		fmt.Fprintf(&b, "%s | %s | %s\n", strings.Join(d.actions, ","), needs, d.meaning)
-	}
-	return b.String()
-}
-
-func needsOf(action string) ([]string, bool) {
+func docOf(action string) (stepDoc, bool) {
 	for _, d := range stepDocs {
 		for _, n := range d.actions {
 			if n == action {
-				return d.needs, true
+				return d, true
 			}
 		}
 	}
-	return nil, false
+	return stepDoc{}, false
+}
+
+func groupExists(g string) bool {
+	for _, sg := range stepGroups {
+		if sg.name == g {
+			return true
+		}
+	}
+	return false
+}
+
+func groupNames() []string {
+	var names []string
+	for _, sg := range stepGroups {
+		names = append(names, sg.name)
+	}
+	return names
+}
+
+// stepsIntro is the top of every group listing: how to name an element, how long steps wait, {{unique}}.
+const stepsIntro = `Steps are objects like {"action":"fill","label":"Name","value":"Blue widget"}.
+Name an element with ONE of selector (CSS) | label (field label, aria-label, placeholder or name) | text (button, link or option text). There is no "target" key. A label or text that matches several elements fails the step: use selector.
+wait_* (text, selector, visible, hidden, fn, output) wait up to 4 s until true. assert_* (assert_no_text too) check once, now. goto, click, submit, press already wait for the page to settle.
+{{unique}} in value or text is one short random string per run: "value":"probe-{{unique}}@example.com" (repeatable create scenarios).
+`
+
+// StepsText is the reply of loupe_steps: a group of actions (default basic) or one action in detail.
+func StepsText(group, action string) (string, error) {
+	if action != "" {
+		d, ok := docOf(action)
+		if !ok {
+			return "", fmt.Errorf("unknown action %q%s", action, didYouMean(action, allActions()))
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s (group %s)\nkeys: %s\n%s\nexample: %s\n", action, d.group, d.keys, d.meaning, strings.ReplaceAll(d.example, "%s", action))
+		if waits := waitNote(action); waits != "" {
+			b.WriteString(waits + "\n")
+		}
+		if len(d.actions) > 1 {
+			b.WriteString("same keys: " + strings.Join(d.actions, ", ") + "\n")
+		}
+		return b.String(), nil
+	}
+	if group == "" {
+		group = "basic"
+	}
+	if !groupExists(group) {
+		return "", fmt.Errorf("group must be one of: %s", strings.Join(groupNames(), ", "))
+	}
+	var b strings.Builder
+	b.WriteString(stepsIntro)
+	b.WriteString("action | keys | meaning\n")
+	for _, d := range stepDocs {
+		if d.group == group {
+			fmt.Fprintf(&b, "%s | %s | %s\n", strings.Join(d.actions, ","), d.keys, d.meaning)
+		}
+	}
+	var more []string
+	for _, sg := range stepGroups {
+		if sg.name != group {
+			more = append(more, fmt.Sprintf(`{"group":%q}`, sg.name))
+		}
+	}
+	b.WriteString("more: loupe_steps " + strings.Join(more, " ") + `; {"action":"select"} for one action in detail` + "\n")
+	return b.String(), nil
+}
+
+func waitNote(action string) string {
+	switch {
+	case strings.HasPrefix(action, "wait_"):
+		return "waits up to 4 s for the condition, then fails"
+	case strings.HasPrefix(action, "assert_"):
+		return "checks once, right now (it does not wait; put a wait_* step before it when the page is still changing)"
+	}
+	return ""
+}
+
+// keysHint lists the keys of an action for an "unknown key" message ("selector | label | text, value").
+func keysHint(action string) string {
+	if d, ok := docOf(action); ok {
+		return strings.ReplaceAll(d.keys, "|", " | ")
+	}
+	return "action, selector | label | text, value, to_selector, name, dx, dy, duration_ms"
+}
+
+func needsOf(action string) ([]string, bool) {
+	d, ok := docOf(action)
+	return d.needs, ok
 }
 
 // parseSteps reads steps given as a JSON array, a YAML list or a YAML mapping with a steps: key, and checks them.
@@ -140,9 +271,10 @@ func parseSteps(raw json.RawMessage) (steps []manifest.Step, problems []string) 
 			continue
 		}
 		bad := false
+		action, _ := m["action"].(string)
 		for _, key := range sortedKeys(m) {
 			if !contains(stepKeys, key) {
-				problems = append(problems, fmt.Sprintf("step %d: unknown key %q%s", n, key, didYouMean(key, stepKeys)))
+				problems = append(problems, unknownKey(n, key, action))
 				bad = true
 			}
 		}
@@ -165,6 +297,24 @@ func parseSteps(raw json.RawMessage) (steps []manifest.Step, problems []string) 
 		return nil, problems
 	}
 	return steps, nil
+}
+
+// targetWords are keys that people (and models) write for "the element", which are selector, label or text here.
+var targetWords = []string{"target", "element", "locator", "field", "button", "css", "query", "xpath"}
+
+// unknownKey is the message for a key that steps do not have, with the keys the action does take.
+func unknownKey(n int, key, action string) string {
+	msg := fmt.Sprintf("step %d: unknown key %q", n, key)
+	if action != "" {
+		msg += " for " + action
+	}
+	switch {
+	case contains(targetWords, strings.ToLower(key)):
+		msg += " (did you mean selector, label or text?)"
+	default:
+		msg += didYouMean(key, stepKeys)
+	}
+	return msg + "; keys: " + keysHint(action)
 }
 
 // checkStep says what is wrong with one step before it is run ("" when nothing is).
@@ -198,7 +348,26 @@ func checkStep(n int, st manifest.Step) string {
 			if st.Name == "" {
 				return fmt.Sprintf("step %d: %s needs name", n, st.Action)
 			}
+		case "text":
+			if st.Text == "" {
+				return fmt.Sprintf("step %d: %s needs text", n, st.Action)
+			}
+		case "position":
+			if st.Position == "" {
+				return fmt.Sprintf("step %d: %s needs position (escape, outside or autoscroll)", n, st.Action)
+			}
+		case "record":
+			if st.Record == nil || st.Record.Key == "" || st.Record.Field == "" || st.Record.Target == "" || st.Record.Neighbor == "" {
+				return fmt.Sprintf("step %d: %s needs record: {key, field, target, neighbor} (see loupe_steps {\"action\":%q})", n, st.Action, st.Action)
+			}
+		case "request":
+			if st.Request == nil || st.Request.Path == "" {
+				return fmt.Sprintf("step %d: %s needs request: {method, path}", n, st.Action)
+			}
 		}
+	}
+	if st.Action == "type" && st.Value == "" {
+		return fmt.Sprintf("step %d: type needs value", n)
 	}
 	if st.Action == "drag" && st.ToSelector == "" && st.DX == 0 && st.DY == 0 {
 		return fmt.Sprintf("step %d: drag needs to_selector or dx/dy", n)

@@ -241,3 +241,58 @@ func Detail(rep *audit.Report, perShot int) string {
 	}
 	return b.String()
 }
+
+// Scenarios counts the scenarios of the run (the shots of loupe.yaml routes that have steps) and, with maxLines > 0,
+// lists them one per line ("PASS name", a failing one with its first failed step). line is "" when there are none.
+func Scenarios(rep *audit.Report, maxLines int) (line, lines string) {
+	var list []*audit.ShotResult
+	for i := range rep.Shots {
+		if len(rep.Shots[i].Spec.Steps) > 0 {
+			list = append(list, &rep.Shots[i])
+		}
+	}
+	if len(list) == 0 {
+		return "", ""
+	}
+	counts := map[string]int{}
+	for _, s := range list {
+		counts[s.Status]++
+	}
+	parts := []string{fmt.Sprintf("%d passed", counts["PASS"])}
+	if counts["WARN"] > 0 {
+		parts = append(parts, fmt.Sprintf("%d warn", counts["WARN"]))
+	}
+	if counts["FAIL"] > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", counts["FAIL"]))
+	}
+	if n := counts["SKIPPED"]; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d skipped", n))
+	}
+	line = fmt.Sprintf("scenarios: %d ran (%s)", len(list), strings.Join(parts, ", "))
+	if maxLines <= 0 {
+		return line, ""
+	}
+	var b strings.Builder
+	for i, s := range list {
+		if i == maxLines {
+			fmt.Fprintf(&b, "... and %d more\n", len(list)-maxLines)
+			break
+		}
+		l := fmt.Sprintf("%-5s %s", s.Status, s.Spec.Name)
+		for j, st := range s.Steps {
+			if !st.OK && st.Action != "cleanup" {
+				reason := st.Error
+				if st.Skipped != "" {
+					reason = st.Skipped
+				}
+				l += fmt.Sprintf("  step %d (%s): %s", j+1, st.Action, truncateRunes(oneLine(reason), maxReason))
+				break
+			}
+		}
+		if !strings.Contains(l, "  step ") && s.Status != "PASS" && len(s.Issues) > 0 {
+			l += "  " + truncateRunes(oneLine(s.Issues[0]), maxReason)
+		}
+		b.WriteString(l + "\n")
+	}
+	return line, b.String()
+}

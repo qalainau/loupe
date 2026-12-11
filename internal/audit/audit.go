@@ -27,6 +27,7 @@ type Options struct {
 	Skip             []SkipEntry                       `json:"skip,omitempty"`
 	Peers            map[string]PersonaConfig          `json:"-"`
 	Fault            string                            `json:"-"`
+	StrictTargets    bool                              `json:"-"` // a label or text that matches several elements fails the step (the MCP default); otherwise it is a note
 	SkipIngest       bool                              `json:"-"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	AutoInputs       bool                              `json:"auto_inputs,omitempty"`
@@ -114,6 +115,7 @@ type CookieSpec struct {
 type ShotSpec struct {
 	tabs             *journeyTabs
 	fault            string
+	strict           bool                       // see Options.StrictTargets
 	ExpectStatus     int                        `json:"expect_status,omitempty"`
 	Unsupported      []manifest.Unsupported     `json:"unsupported,omitempty"`
 	FieldValidation  []manifest.FieldValidation `json:"field_validation,omitempty"`
@@ -1820,6 +1822,7 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		spec.tabs = &journeyTabs{browser: browser, opts: opts, spec: spec, headers: mergedHeaders}
 		defer spec.tabs.close()
 		spec.fault = opts.Fault
+		spec.strict = opts.StrictTargets
 		spec.looks, spec.looksSteps = opts.looks, &looksStepRun{}
 		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
@@ -1868,6 +1871,12 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	for _, st := range stepResults {
 		if st.Skipped != "" {
 			issues = append(issues, st.Skipped)
+			if status == "PASS" {
+				status = "WARN"
+			}
+		}
+		if st.Note != "" {
+			issues = append(issues, fmt.Sprintf("step %s: %s", st.Action, st.Note))
 			if status == "PASS" {
 				status = "WARN"
 			}

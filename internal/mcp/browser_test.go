@@ -15,11 +15,16 @@ import (
 
 const homePage = `<!doctype html><title>Home</title><nav><a href="/form">Orders</a> <a href="/many">Many</a> <a href="/plain">Plain</a></nav><h1>Home</h1>`
 
+const listPage = `<!doctype html><title>Items</title><header role="banner"><nav><a href="/">Home</a></nav><input aria-label="Search" placeholder="Search"></header>
+<main><input id="q" type="search" placeholder="Search"><label for="plan">Plan</label>
+<button type="button" id="plan" aria-haspopup="listbox" aria-controls="plan-list">Basic</button><ul id="plan-list" role="listbox" hidden><li role="option">Basic</li></ul>
+<table><thead><tr><th>Name</th><th>Qty</th></tr></thead><tbody><tr><td>Alpha</td><td>3</td></tr><tr><td>Beta</td><td>7</td></tr></tbody></table></main>`
+
 const formPage = `<!doctype html><title>New order</title><nav><a href="/">Home</a></nav>
 <form onsubmit="return false">
 <label for="name">Name *</label><input id="name" name="name" required maxlength="20">
 <label>Nick<input type="text"></label>
-<label>Quantity<input name="qty" type="number" min="1" max="9"></label>
+<label>Quantity<input name="qty" type="number" min="1" max="9" value="5"></label>
 <select name="kind" aria-label="Kind"><option>a</option><option>b</option></select>
 <input type="text">
 <input type="checkbox" id="opt-4f9a2b7c1d"><label for="opt-4f9a2b7c1d">Gift</label>
@@ -52,6 +57,7 @@ func browserServer(t *testing.T) *httptest.Server {
 		page(homePage)(w, r)
 	})
 	mux.HandleFunc("/form", page(formPage))
+	mux.HandleFunc("/list", page(listPage))
 	mux.HandleFunc("/plain", page(`<!doctype html><title>Plain</title><p>Nothing to fill in</p>`))
 	var many strings.Builder
 	many.WriteString(`<!doctype html><title>Many</title><form>`)
@@ -86,17 +92,17 @@ func TestInspectOnARealPage(t *testing.T) {
 		t.Fatalf("%d bytes", len(text))
 	}
 	for _, want := range []string{
-		`name | Name | text | yes | maxlength=20 | #name`,
-		`qty | Quantity | number | no | min=1, max=9 | [name="qty"]`,
-		`Nick | text | no | - | label=Nick`,
-		`kind | Kind | select | no | options=2 | [name="kind"]`,
-		`- | Gift | checkbox | no | - | label=Gift`,
+		`name | Name | text | yes | maxlength=20 | - | #name`,
+		`qty | Quantity | number | no | min=1, max=9 | 5 | [name="qty"]`,
+		`Nick | text | no | - | - | label=Nick`,
+		`kind | Kind | select | no | options=2 | a | [name="kind"]`,
+		`- | Gift | checkbox | no | - | unchecked | label=Gift`,
 		`Save | submit | text=Save`,
 		`Details | opens dialog | #open`,
 		`Cancel | link | text=Cancel`,
 		`editable surfaces: 1 canvas 300x150`,
 		`scenarios on this route: none`,
-		`1 controls without a stable selector were left out`,
+		`1 controls without a stable selector were left out: input[type=text]`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)

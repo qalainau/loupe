@@ -22,7 +22,7 @@ type InspectArgs struct {
 	Config  string `json:"config"`
 	URL     string `json:"url"`
 	Route   string `json:"route"`
-	Section string `json:"section"` // "", "fields" or "buttons"
+	Section string `json:"section"` // "", "fields", "buttons" or "table"
 	Offset  int    `json:"offset"`
 }
 
@@ -38,8 +38,8 @@ func InspectText(ctx context.Context, a InspectArgs) (string, error) {
 	if err := checkRoute(a.Route); err != nil {
 		return "", err
 	}
-	if a.Section != "" && a.Section != "fields" && a.Section != "buttons" {
-		return "", fmt.Errorf(`section must be "fields" or "buttons"`)
+	if a.Section != "" && a.Section != "fields" && a.Section != "buttons" && a.Section != "table" {
+		return "", fmt.Errorf(`section must be "fields", "buttons" or "table"`)
 	}
 	t, err := loadTarget(a.Config, a.URL)
 	if err != nil {
@@ -60,7 +60,32 @@ func InspectText(ctx context.Context, a InspectArgs) (string, error) {
 }
 
 func fieldLine(f audit.InspectField) string {
-	return strings.Join([]string{dash(f.Name), dash(f.Label), f.Type, yesNo(f.Required), dash(strings.Join(f.Constraints, ", ")), f.Selector}, " | ")
+	label := dash(f.Label)
+	if f.LabelShared {
+		label += " (label is not unique)"
+	}
+	return strings.Join([]string{dash(f.Name), label, f.Type, yesNo(f.Required), dash(strings.Join(f.Constraints, ", ")), dash(f.Value), f.Selector}, " | ")
+}
+
+// tableText is the table of a list page: the headers and the first rows, in at most max bytes.
+func tableText(t *audit.InspectTable, max int) string {
+	if t == nil || len(t.Headers) == 0 && len(t.Rows) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "table (%d rows on the page): %s\n", t.Total, strings.Join(t.Headers, " | "))
+	for i, row := range t.Rows {
+		line := fmt.Sprintf("  row %d: %s\n", i+1, strings.Join(row, " | "))
+		if b.Len()+len(line) > max {
+			break
+		}
+		b.WriteString(line)
+	}
+	out := b.String()
+	if len(out) > max {
+		out = strings.ToValidUTF8(out[:max-2], "") + "\n"
+	}
+	return out
 }
 
 func buttonLine(b audit.InspectButton) string {
@@ -116,7 +141,21 @@ func renderInspect(p *audit.PageInspect, scenarios []string, section string, off
 		}
 	}
 	if p.Unstable > 0 {
-		fmt.Fprintf(&tail, "%d controls without a stable selector were left out\n", p.Unstable)
+		fmt.Fprintf(&tail, "%d controls without a stable selector were left out", p.Unstable)
+		if len(p.UnstableItems) > 0 {
+			tail.WriteString(": " + strings.Join(p.UnstableItems, ", "))
+			if p.Unstable > len(p.UnstableItems) {
+				fmt.Fprintf(&tail, ", +%d more", p.Unstable-len(p.UnstableItems))
+			}
+		}
+		tail.WriteString("\n")
+	}
+	tableMax := 700
+	if section == "table" {
+		tableMax = 1800
+	}
+	if section == "" || section == "table" {
+		tail.WriteString(tableText(p.Table, tableMax))
 	}
 
 	fieldRows := make([]string, len(p.Fields))
@@ -127,11 +166,15 @@ func renderInspect(p *audit.PageInspect, scenarios []string, section string, off
 	for i, b := range p.Buttons {
 		buttonRows[i] = buttonLine(b)
 	}
-	fieldsHead := fmt.Sprintf("fields (%d)  name | label | type | required | constraints | selector (label=X means the step key label: X)\n", len(p.Fields))
+	fieldsHead := fmt.Sprintf("fields (%d)  name | label | type | required | constraints | value | selector (label=X means the step key label: X)\n", len(p.Fields))
 	buttonsHead := fmt.Sprintf("buttons (%d)  label | kind | selector (text=X means the step key text: X)\n", len(p.Buttons))
 
 	var body strings.Builder
 	switch section {
+	case "table":
+		if p.Table == nil {
+			body.WriteString("no table on this page\n")
+		}
 	case "fields":
 		budget := inspectMaxBytes - head.Len() - tail.Len() - len(fieldsHead) - 160
 		body.WriteString(fieldsHead)

@@ -67,6 +67,7 @@ type StepResult struct {
 	Tab          string `json:"tab,omitempty"`
 	FaultApplied bool   `json:"fault_applied,omitempty"`
 	Skipped      string `json:"skipped,omitempty"`
+	Note         string `json:"note,omitempty"` // the step ran, but its target was not the only match (a WARN of the shot)
 	Action       string `json:"action"`
 	Target       string `json:"target,omitempty"`
 	OK           bool   `json:"ok"`
@@ -75,56 +76,133 @@ type StepResult struct {
 	DurationMs   int64  `json:"duration_ms"`
 }
 
-// Shared JS helper to resolve an element by CSS selector, form label, or button/link visible text.
+// Shared JS helper to resolve an element by CSS selector, form label, or visible text. resolveEl returns
+// {el, err, cands, by}: err is a reason the step cannot run, cands the elements that matched equally well (for the
+// "more than one" check) and by the key they matched on. findEl keeps the older "just the element" shape.
 const locateElementJS = `
-const findEl = (sel, label, text) => {
+const SUBMIT_TARGET = '@@submit';
+const normT_ = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const visibleEl_ = el => {
+  const r = el.getBoundingClientRect();
+  return (r.width > 0 || r.height > 0) && getComputedStyle(el).visibility !== 'hidden';
+};
+const chromeEl_ = el => !!el.closest('nav, aside, [role=navigation], [role=search], .fi-sidebar, .fi-topbar, .fi-global-search');
+const elText_ = el => normT_(el.innerText || el.value || el.getAttribute('aria-label') || el.textContent);
+const describeEl_ = el => {
+  let s = '';
+  for (const a of ['data-testid', 'data-test', 'data-cy']) if (!s && el.getAttribute(a)) s = '[' + a + '="' + el.getAttribute(a) + '"]';
+  if (!s && el.id) s = /^[A-Za-z_][\w-]*$/.test(el.id) ? '#' + el.id : '[id="' + el.id + '"]';
+  if (!s && el.getAttribute('name')) s = '[name="' + el.getAttribute('name') + '"]';
+  if (!s && el.getAttribute('aria-label')) s = '[aria-label="' + el.getAttribute('aria-label') + '"]';
+  if (!s) s = el.tagName.toLowerCase() + (elText_(el) ? ' "' + elText_(el).slice(0, 30) + '"' : '');
+  const where = el.closest('aside, .fi-sidebar, nav, header, .fi-topbar, table, dialog, [role=dialog], form, main');
+  const place = where && (where.matches('.fi-topbar') ? 'topbar' : where.matches('.fi-sidebar') ? 'sidebar' : where.tagName.toLowerCase());
+  return s + (place ? ' (in ' + place + ')' : '');
+};
+const innermost_ = els => els.filter(a => !els.some(b => b !== a && a.contains(b)));
+const BROAD_TEXT_ = '[role=option], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=tab], [role=treeitem], [role=listitem], li, td, th, label, summary';
+const resolveEl = (sel, label, text) => {
+  const out = { el: null, err: '', cands: [], by: '' };
+  if (sel === SUBMIT_TARGET) {
+    const all = Array.from(document.querySelectorAll('button[type="submit"], input[type="submit"], button:not([type])')).filter(e => e.matches('[type=submit]') || e.form);
+    const usable = all.filter(e => visibleEl_(e) && !e.matches(':disabled'));
+    const main = usable.filter(e => !chromeEl_(e));
+    const cands = main.length ? main : usable;
+    if (!all.length) { out.err = 'no submit button found; try {"action":"click","text":"<button text>"} (loupe_inspect lists the buttons)'; return out; }
+    out.el = (cands.length ? cands : all)[0];
+    out.cands = cands;
+    out.by = 'submit';
+    return out;
+  }
   if (sel) {
-    const el = document.querySelector(sel);
-    if (el) return el;
+    let all = [];
+    try { all = Array.from(document.querySelectorAll(sel)); }
+    catch (e) { out.err = 'selector is not valid CSS: ' + sel + '; to match by text add "text": "..."'; return out; }
+    if (all.length) {
+      if (!text) { out.el = all[0]; return out; }
+      const want = normT_(text);
+      let m = all.filter(e => elText_(e) === want);
+      if (!m.length) m = all.filter(e => elText_(e).includes(want));
+      if (!m.length) {
+        const seen = [];
+        for (const e of all) { const t = (e.innerText || e.value || e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim(); if (t && !seen.includes(t)) seen.push(t); }
+        out.err = 'no ' + sel + ' with text "' + text + '"; found: ' + (seen.slice(0, 5).map(t => '"' + t.slice(0, 40) + '"').join(', ') || 'no text') + (seen.length > 5 ? ', ...' : '');
+        return out;
+      }
+      const vm = m.filter(visibleEl_);
+      out.el = (vm.length ? vm : m)[0];
+      return out;
+    }
+    if (text) { out.err = 'no ' + sel + ' with text "' + text + '"; found: nothing matches the selector'; return out; }
   }
   if (label) {
     const needle = label.trim().toLowerCase();
-    // 1. Matching <label> (via for= or nested input)
+    const ordered = [], exact = [];
+    const add = (el, isExact) => {
+      if (!el) return;
+      if (!ordered.includes(el)) ordered.push(el);
+      if (isExact && !exact.includes(el)) exact.push(el);
+    };
     for (const lb of document.querySelectorAll('label')) {
       const lt = (lb.innerText || lb.textContent || '').replace(/\*/g, '').trim().toLowerCase();
       if (lt === needle || lt.includes(needle)) {
+        let target = null;
         const forId = lb.getAttribute('for');
-        if (forId) {
-          const target = document.getElementById(forId);
-          if (target) return target;
-        }
-        const nested = lb.querySelector('input, select, textarea');
-        if (nested) return nested;
-        if (lb.parentElement) {
-          const sib = lb.parentElement.querySelector('input, select, textarea');
-          if (sib) return sib;
-        }
+        if (forId) target = document.getElementById(forId);
+        if (!target) target = lb.querySelector('input, select, textarea');
+        if (!target && lb.parentElement) target = lb.parentElement.querySelector('input, select, textarea');
+        add(target, lt === needle);
       }
     }
-    // 2. Matching aria-label, placeholder, or name
     for (const el of document.querySelectorAll('input, select, textarea')) {
       const al = (el.getAttribute('aria-label') || '').trim().toLowerCase();
       const ph = (el.getAttribute('placeholder') || '').trim().toLowerCase();
       const nm = (el.getAttribute('name') || '').trim().toLowerCase();
-      if (al === needle || ph === needle || nm === needle || al.includes(needle) || ph.includes(needle)) {
-        return el;
-      }
+      if (al === needle || ph === needle || nm === needle) add(el, true);
+      else if (al.includes(needle) || ph.includes(needle)) add(el, false);
+    }
+    if (ordered.length) {
+      out.el = exact.length ? exact[0] : ordered[0];
+      out.cands = (exact.length ? exact : ordered).filter(visibleEl_);
+      out.by = 'label';
+      return out;
     }
   }
   if (text) {
     const needle = text.trim().toLowerCase();
-    const clickables = document.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]');
-    let partial = null;
-    for (const el of clickables) {
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) continue;
-      const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
-      if (t === needle) return el;
-      if (!partial && t.includes(needle)) partial = el;
+    const textOf = el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+    const shown = Array.from(document.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]')).filter(el => { const r = el.getBoundingClientRect(); return r.width || r.height; });
+    const broad = Array.from(document.querySelectorAll(BROAD_TEXT_)).filter(el => { const r = el.getBoundingClientRect(); return r.width || r.height; });
+    const broadText = el => (el.innerText || el.textContent || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const tier of [shown.filter(el => textOf(el) === needle), shown.filter(el => textOf(el).includes(needle)),
+                        broad.filter(el => broadText(el) === needle), broad.filter(el => broadText(el).includes(needle))]) {
+      const c = innermost_(tier);
+      if (c.length) { out.el = c[0]; out.cands = c; out.by = 'text'; return out; }
     }
-    if (partial) return partial;
   }
-  return null;
+  return out;
+};
+const findEl = (sel, label, text) => resolveEl(sel, label, text).el;
+`
+
+// pageProblemsJS defines pageProblems_(), the validation messages visible on the page right now (invalid fields,
+// alerts, aria-invalid fields with a description), at most 3, for the failure text of text assertions.
+const pageProblemsJS = `
+const pageProblems_ = () => {
+  const out = [];
+  const add = s => { s = (s || '').replace(/\s+/g, ' ').trim().slice(0, 90); if (s && !out.includes(s) && out.length < 3) out.push(s); };
+  const name = e => (e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : e.getAttribute('aria-label') || e.name || e.id || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+  for (const e of document.querySelectorAll('input, select, textarea')) {
+    if (out.length >= 3) break;
+    if (e.type === 'hidden' || !e.getClientRects().length) continue;
+    if (e.matches(':invalid') && e.validationMessage) add(name(e) + ': ' + e.validationMessage);
+    else if (e.getAttribute('aria-invalid') === 'true') {
+      const d = (e.getAttribute('aria-describedby') || e.getAttribute('aria-errormessage') || '').split(/\s+/).map(i => document.getElementById(i)).filter(Boolean).map(x => x.innerText || x.textContent).join(' ');
+      if (d.trim()) add(name(e) + ': ' + d);
+    }
+  }
+  for (const a of document.querySelectorAll('[role=alert]')) if (a.getClientRects().length) add('alert: ' + (a.innerText || a.textContent));
+  return out.length ? '; validation messages: ' + out.map(m => '"' + m + '"').join(', ') : '';
 };
 `
 
@@ -171,8 +249,11 @@ func runSteps(
 		}
 	}
 
+	unique := newUniqueValue()
 	for i, st := range spec.Steps {
 		t0 := time.Now()
+		st.Value = strings.ReplaceAll(st.Value, uniqueToken, unique)
+		st.Text = strings.ReplaceAll(st.Text, uniqueToken, unique)
 		res := StepResult{Tab: st.Tab, Action: st.Action, Target: stepTargetSummary(st), OK: true}
 		var err error
 		active := tabs[st.Tab]
@@ -194,7 +275,17 @@ func runSteps(
 			results = append(results, res)
 			continue
 		}
-		switch st.Action {
+		var targetErr error
+		if stepHasTarget(st) {
+			res.Note, targetErr = checkStepTarget(ctx, cl, st, spec.strict)
+		}
+		dispatch := st.Action
+		if targetErr != nil {
+			dispatch = ""
+		}
+		switch dispatch {
+		case "":
+			err = targetErr
 		case "remember_records", "reveal_record", "assert_records":
 			err = active.recordFields(ctx, st)
 		case "assert_error_message", "require_record_keys", "require_unique", "assert_unique", "remember_record_order", "assert_record_order", "assert_attachments":
@@ -305,7 +396,7 @@ func runSteps(
 		case "click", "submit", "dblclick", "right_click":
 			sel := st.Selector
 			if st.Action == "submit" && sel == "" && st.Text == "" && st.Label == "" {
-				sel = `button[type="submit"], input[type="submit"]`
+				sel = submitTarget
 			}
 			var pt point
 			pt, err = elementPoint(ctx, cl, sel, st.Label, st.Text, st.Position)
@@ -336,6 +427,22 @@ func runSteps(
 			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value), jsStr(st.Value)))
 
 		case "select":
+			var kind, why string
+			if kind, why, err = selectKind(ctx, cl, st); err == nil && kind == "listbox" {
+				err = selectListbox(ctx, cl, st)
+				if err == nil {
+					time.Sleep(40 * time.Millisecond)
+					settle()
+				}
+				break
+			}
+			if err == nil && kind == "other" {
+				err = fmt.Errorf("select target is not a <select> or a listbox: %s", why)
+				break
+			}
+			if err != nil {
+				break
+			}
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
 				%s
 				const el = findEl(%s, %s, %s);
@@ -428,9 +535,13 @@ func runSteps(
 
 		case "assert_eval":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`(async () => {
-				const ok = Boolean(await (%s));
-				return ok ? '' : ('assert_eval failed: ' + %s);
-			})()`, st.Value, jsStr(st.Value)))
+				let v;
+				try { v = await (%s); } catch (e) { return 'assert_eval threw ' + String(e).slice(0, 120) + ': ' + %s; }
+				if (v) return '';
+				let shown;
+				try { shown = JSON.stringify(v); } catch (_) { shown = String(v); }
+				return 'assert_eval failed: ' + %s + ' -> ' + String(shown === undefined ? 'undefined' : shown).slice(0, 120);
+			})()`, st.Value, jsStr(st.Value), jsStr(st.Value)))
 
 		case "wait_fn":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
@@ -466,18 +577,43 @@ func runSteps(
 
 		case "assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected", "assert_order", "assert_inside":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+                %s
                 const e=document.querySelector(%s),action=%s;
-                if(!e)return 'assertion target missing';
+                if(!e)return 'assertion target missing: '+%s;
                 const order=%s;
                 if(action==='assert_order'){
-                    const nodes=JSON.parse(order).map(s=>document.querySelector(s));
-                    return nodes.every((n,i)=>n && n.parentElement===e && (!i || (nodes[i-1].compareDocumentPosition(n)&4)))?'':'unexpected item order';
+                    const sels=JSON.parse(order),nodes=sels.map(s=>document.querySelector(s));
+                    if(nodes.every((n,i)=>n && n.parentElement===e && (!i || (nodes[i-1].compareDocumentPosition(n)&4))))return '';
+                    const label=(s,n)=>!n?s+' (missing)':n.parentElement!==e?s+' (not a direct child)':s;
+                    const present=sels.map((s,i)=>({s,n:nodes[i]})).filter(x=>x.n);
+                    present.sort((a,b)=>a.n.compareDocumentPosition(b.n)&4?-1:1);
+                    const actual=present.map(x=>label(x.s,x.n)).concat(sels.filter((s,i)=>!nodes[i]).map(s=>label(s,null)));
+                    return ('unexpected item order: expected '+sels.join(', ')+'; got '+actual.join(', ')).slice(0,300);
                 }
-                if(action==='assert_inside')return document.querySelector(%s)?.contains(e)?'':'unexpected drop location';
+                if(action==='assert_inside'){
+                    const box=document.querySelector(%s);
+                    if(!box)return 'container not found: '+%s;
+                    return box.contains(e)?'':'unexpected drop location: expected inside '+%s+', got inside '+(e.parentElement?describeEl_(e.parentElement):'nothing');
+                }
                 const required=e.required===true || e.getAttribute('aria-required')==='true';
-                const properties={assert_required:required,assert_optional:!required,assert_checked:e.checked===true,assert_unchecked:e.checked===false,assert_enabled:!e.matches(':disabled,[aria-disabled=true]'),assert_disabled:e.matches(':disabled,[aria-disabled=true]'),assert_open:e.open===true,assert_closed:e.open===false,assert_expanded:e.getAttribute('aria-expanded')==='true',assert_collapsed:e.getAttribute('aria-expanded')==='false',assert_selected:e.getAttribute('aria-selected')==='true'};
-                return properties[action]?'':'unexpected control state: '+action
-            })()`, jsStr(st.Selector), jsStr(st.Action), jsStr(st.Value), jsStr(st.ToSelector)))
+                const dis=e.matches(':disabled,[aria-disabled=true]');
+                const exp=e.getAttribute('aria-expanded');
+                const states={
+                    assert_required:[required,'required',required?'required':'optional'],
+                    assert_optional:[!required,'optional',required?'required':'optional'],
+                    assert_checked:[e.checked===true,'checked',e.checked===true?'checked':e.checked===false?'unchecked':'not a checkbox'],
+                    assert_unchecked:[e.checked===false,'unchecked',e.checked===true?'checked':e.checked===false?'unchecked':'not a checkbox'],
+                    assert_enabled:[!dis,'enabled',dis?'disabled':'enabled'],
+                    assert_disabled:[dis,'disabled',dis?'disabled':'enabled'],
+                    assert_open:[e.open===true,'open',e.open===true?'open':e.open===false?'closed':'no open state (not <details> or <dialog>)'],
+                    assert_closed:[e.open===false,'closed',e.open===true?'open':e.open===false?'closed':'no open state (not <details> or <dialog>)'],
+                    assert_expanded:[exp==='true','expanded',exp==='true'?'expanded':exp==='false'?'collapsed':'no aria-expanded'],
+                    assert_collapsed:[exp==='false','collapsed',exp==='true'?'expanded':exp==='false'?'collapsed':'no aria-expanded'],
+                    assert_selected:[e.getAttribute('aria-selected')==='true','selected',e.getAttribute('aria-selected')==='true'?'selected':'not selected']
+                };
+                const st=states[action];
+                return st[0]?'':'expected '+st[1]+', got '+st[2]
+            })()`, locateElementJS, jsStr(st.Selector), jsStr(st.Action), jsStr(st.Selector), jsStr(st.Value), jsStr(st.ToSelector), jsStr(st.ToSelector), jsStr(st.ToSelector)))
 		case "assert_invalid", "assert_valid":
 			wantValid := st.Action == "assert_valid"
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
@@ -513,16 +649,17 @@ func runSteps(
 
 		case "wait_text":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
+				%s
 				const needle = %s;
 				const deadline = Date.now() + 4000;
 				const check = () => {
 					const txt = (document.body && document.body.innerText) || '';
 					if (txt.includes(needle)) return resolve('');
-					if (Date.now() > deadline) return resolve('timed out waiting for text: ' + needle);
+					if (Date.now() > deadline) return resolve('timed out waiting for text: ' + needle + pageProblems_());
 					setTimeout(check, 35);
 				};
 				check();
-			})`, jsStr(st.Value)))
+			})`, pageProblemsJS, jsStr(st.Value)))
 
 		case "wait_selector", "wait_visible", "wait_hidden":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
@@ -540,9 +677,10 @@ func runSteps(
 
 		case "assert_text":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				%s
 				const txt = (document.body && document.body.innerText) || '';
-				return txt.includes(%s) ? '' : ('expected text not found: ' + %s);
-			})()`, jsStr(st.Value), jsStr(st.Value)))
+				return txt.includes(%s) ? '' : ('text ' + JSON.stringify(%s) + ' not found' + pageProblems_());
+			})()`, pageProblemsJS, jsStr(st.Value), jsStr(st.Value)))
 
 		case "assert_no_text":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {

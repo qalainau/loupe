@@ -34,17 +34,62 @@
     return '';
   };
 
+  // A button or combobox that opens a list of [role=option] items instead of being a <select>.
+  const listboxTrigger = e => e.tagName !== 'INPUT' && e.tagName !== 'SELECT' && e.tagName !== 'TEXTAREA'
+    && (e.getAttribute('aria-haspopup') === 'listbox' || e.getAttribute('role') === 'combobox');
+  // How many visible controls the step key label: <text> would find (the runner fails a step when it is more than one).
+  const labelCount = text => {
+    const needle = text.trim().toLowerCase();
+    if (!needle) return 0;
+    const found = new Set();
+    for (const lb of document.querySelectorAll('label')) {
+      if ((lb.innerText || lb.textContent || '').replace(/\*/g, '').trim().toLowerCase() !== needle) continue;
+      const id = lb.getAttribute('for');
+      const t = (id && document.getElementById(id)) || lb.querySelector('input, select, textarea') || (lb.parentElement && lb.parentElement.querySelector('input, select, textarea'));
+      if (t && visible(t)) found.add(t);
+    }
+    for (const el of document.querySelectorAll('input, select, textarea')) {
+      if ([el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('name')].some(v => (v || '').trim().toLowerCase() === needle) && visible(el)) found.add(el);
+    }
+    return found.size;
+  };
+  const valueOf = e => {
+    const tag = e.tagName;
+    let v = '';
+    if (tag === 'INPUT') {
+      if (e.type === 'password') return '';
+      v = (e.type === 'checkbox' || e.type === 'radio') ? (e.checked ? 'checked' : 'unchecked') : e.type === 'file' ? (e.files && e.files.length ? e.files.length + ' file(s)' : '') : e.value;
+    } else if (tag === 'SELECT') {
+      v = Array.from(e.selectedOptions).map(o => (o.text || '').trim()).join(', ');
+    } else if (tag === 'TEXTAREA') {
+      v = e.value;
+    } else if (listboxTrigger(e)) {
+      v = e.querySelector('[class*=placeholder]') ? '' : (e.innerText || e.textContent || '');
+    } else {
+      v = e.innerText || e.textContent || '';
+    }
+    v = String(v || '').replace(/\s+/g, ' ').trim();
+    return v.length > 40 ? v.slice(0, 40) + '…' : v;
+  };
+
   const fields = [];
+  const unstableItems = [];
   let unstable = 0;
-  const controls = Array.from(document.querySelectorAll('input, select, textarea, [contenteditable=""], [contenteditable="true"]'))
+  const controls = Array.from(document.querySelectorAll('input, select, textarea, [contenteditable=""], [contenteditable="true"], [aria-haspopup=listbox], [role=combobox]'))
     .filter(e => !(e.tagName === 'INPUT' && ['hidden', 'submit', 'button', 'image', 'reset'].includes(e.type)) && !chrome(e)
       && !(e.type === 'checkbox' && e.closest('tbody tr, [role=row]')));
   for (const e of controls) {
     const tag = e.tagName;
     const label = norm(e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : '') || norm(e.getAttribute('aria-label')) || norm(e.placeholder) || '';
     const selector = selectorFor(e, label, tag !== 'DIV' && tag !== 'SPAN');
-    if (!selector || selector.length > 120) { unstable++; continue; }
-    const type = tag === 'SELECT' ? (e.multiple ? 'select-multiple' : 'select') : tag === 'TEXTAREA' ? 'textarea' : tag === 'INPUT' ? e.type : 'contenteditable';
+    if (!selector || selector.length > 120) {
+      unstable++;
+      const what = listboxTrigger(e) ? 'select (listbox)' : tag.toLowerCase() + (tag === 'INPUT' ? '[type=' + e.type + ']' : '');
+      const who = (label || e.getAttribute('name') || '').slice(0, 30);
+      unstableItems.push(who ? who + ' (' + what + ')' : what);
+      continue;
+    }
+    const type = listboxTrigger(e) ? 'select (listbox)' : tag === 'SELECT' ? (e.multiple ? 'select-multiple' : 'select') : tag === 'TEXTAREA' ? 'textarea' : tag === 'INPUT' ? e.type : tag === 'DIV' || tag === 'SPAN' ? 'contenteditable' : tag.toLowerCase();
     const constraints = [];
     for (const k of ['minlength', 'maxlength', 'min', 'max', 'step', 'pattern']) {
       if (e.hasAttribute && e.hasAttribute(k)) constraints.push(k + '=' + e.getAttribute(k).slice(0, 30));
@@ -61,6 +106,8 @@
       required: !!(e.required || e.getAttribute('aria-required') === 'true'),
       constraints,
       selector,
+      value: valueOf(e),
+      label_not_unique: !!label && tag !== 'DIV' && tag !== 'SPAN' && labelCount(label) > 1,
     });
   }
 
@@ -69,7 +116,7 @@
   let unstableButtons = 0;
   const seen = new Set();
   const candidates = Array.from(document.querySelectorAll('button, [role=button], input[type=submit], input[type=button], a.fi-btn, a.btn, a[role=button]'))
-    .filter(e => !chrome(e) && !toolbar(e) && visible(e) && !e.matches(':disabled'));
+    .filter(e => !chrome(e) && !toolbar(e) && visible(e) && !e.matches(':disabled') && !listboxTrigger(e));
   for (const e of candidates) {
     const text = norm(e.getAttribute('aria-label') || e.innerText || e.textContent || e.value);
     if (!text) continue;
@@ -87,7 +134,7 @@
       selector = 'text=' + text.slice(0, 40);
       // The step key text finds the first button whose text equals it, so no other button may have the same text.
       const same = candidates.filter(o => norm(o.getAttribute('aria-label') || o.innerText || o.textContent || o.value).toLowerCase() === text.slice(0, 40).toLowerCase()).length;
-      if (same !== 1) { unstableButtons++; continue; }
+      if (same !== 1) { unstableButtons++; unstableItems.push(text.slice(0, 30) + ' (' + (e.tagName === 'A' ? 'link' : 'button') + ')'); continue; }
     }
     buttons.push({ label: text.slice(0, 40), kind, selector });
   }
@@ -102,6 +149,20 @@
   if (grids.length) {
     const r = grids[0].getBoundingClientRect();
     surfaces.push({ kind: 'grid', count: grids.length, w: Math.round(r.width), h: Math.round(r.height) });
+  }
+
+  // The first data table of the page: its headers and first rows, for pages that list records.
+  let table = null;
+  const tbl = Array.from(document.querySelectorAll('table')).find(t => visible(t) && !chrome(t) && t.querySelector('tbody tr'));
+  if (tbl) {
+    const cut = (s, n) => { s = norm(s); return s.length > n ? s.slice(0, n) + '…' : s; };
+    const head = Array.from(tbl.querySelectorAll('thead th')).slice(0, 12).map(th => cut(th.innerText || th.textContent, 40));
+    const bodyRows = Array.from(tbl.querySelectorAll('tbody tr'));
+    table = {
+      headers: head,
+      total: bodyRows.length,
+      rows: bodyRows.slice(0, 3).map(tr => Array.from(tr.children).slice(0, 12).map(td => cut(td.innerText || td.textContent, 80))),
+    };
   }
 
   const same = a => a.origin === location.origin;
@@ -120,6 +181,8 @@
     forms: document.forms.length,
     fields, buttons, surfaces,
     unstable: unstable + unstableButtons,
+    unstable_items: unstableItems.slice(0, 5),
+    table,
     unstable_fields: unstable,
     create, edit, nav: Array.from(new Set(nav)),
   };
