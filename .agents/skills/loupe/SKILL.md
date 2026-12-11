@@ -78,4 +78,16 @@ func TestAdminVisuals(t *testing.T) {
 
 ## MCP Server
 
-Start `loupe mcp` over stdio to expose `loupe_check` and `loupe_diff` directly to coding agents.
+Start `loupe mcp` over stdio to expose `loupe_check`, `loupe_overview`, `loupe_inspect`, `loupe_steps`, `loupe_try`, `loupe_save` and `loupe_diff` directly to coding agents. Every reply is short text, never the whole report; images come back as file paths.
+
+## Writing a scenario for this app (MCP, or the same from the CLI)
+
+The built-in checks (layout, looks, editing rules) need no YAML. Write a scenario only for what is specific to this app: when this field gets this input, this happens.
+
+1. `loupe_overview` (CLI: `loupe overview`): one line per page. Pick a page with a form or an action.
+2. `loupe_inspect {route}` (CLI: `loupe inspect /route`): fields with a short stable selector, limits, buttons. `label=X` means the step key `label: X`, `text=X` means `text: X`. Pass `"section":"fields","offset":N` for the rest of a long list.
+3. `loupe_steps`: the actions and the keys each needs, only when unsure.
+4. `loupe_try {route, steps}`: run it without saving. A wrong action or key is reported before anything runs; a failure names the step and gives a screenshot path.
+5. Fix and retry until PASS. Do not submit forms or delete data on a real app: fill, assert and cancel.
+6. `loupe_save {route, name, steps, run:true}`: appends to `routes:` in loupe.yaml (comments and order stay; same route and name is replaced), only after a PASS.
+7. `loupe_check` (add `detail:"failed"`): runs everything; read the summary and `report.json` only for what failed.

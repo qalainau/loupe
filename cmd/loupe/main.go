@@ -44,6 +44,16 @@ func main() {
 			fmt.Fprintln(os.Stderr, "loupe generate:", err)
 			os.Exit(1)
 		}
+	case "inspect":
+		if err := runInspect(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "loupe inspect: %v\n", err)
+			os.Exit(1)
+		}
+	case "overview":
+		if err := runOverview(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "loupe overview: %v\n", err)
+			os.Exit(1)
+		}
 	case "validate":
 		if err := runValidate(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "loupe validate: %v\n", err)
@@ -111,13 +121,15 @@ Commands:
   replay    Reproduce a portable case on another app instance
   mutate    Measure which interaction scenarios detect injected browser faults
   minimize  Reduce a failing route to a verified replayable YAML
+  overview  Map of the app: one line per page (forms, actions, scenarios)
+  inspect   Fields, buttons and selectors of one page, for writing scenarios
   validate  Validate configuration before capture
   init    Create a starter loupe.yaml config file in the current directory
   check   Capture routes (or multi-site targets:) in parallel, run DOM audits, and render a Contact Sheet PNG
   watch   Periodically patrol one or more servers and alert via Webhook / OS notification on issues
   diff    Compare two capture directories and render a red-highlighted diff sheet
   report  Generate a single self-contained HTML acceptance report (printable to PDF)
-  mcp     Start a stdio MCP server exposing loupe_check and loupe_diff
+  mcp     Start a stdio MCP server (check, overview, inspect, steps, try, save, diff)
   stop    Stop the warm background Chrome daemon
   version Print Loupe version
 

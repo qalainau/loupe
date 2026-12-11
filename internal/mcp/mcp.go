@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
+	"strings"
 
 	"github.com/qalainau/loupe/internal/audit"
-	"github.com/qalainau/loupe/internal/config"
-	"github.com/qalainau/loupe/internal/watch"
 )
 
 type rpcRequest struct {
@@ -31,7 +31,7 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
-// Serve runs a stdio JSON-RPC 2.0 MCP server exposing loupe_check and loupe_diff.
+// Serve runs a stdio JSON-RPC 2.0 MCP server exposing the Loupe tools (see toolList).
 func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -64,6 +64,15 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	return scanner.Err()
 }
 
+const instructions = `Writing a project-specific check (a scenario in loupe.yaml), step by step:
+1. loupe_overview: the map of the app, one line per page.
+2. loupe_inspect {route}: the fields (with selectors and limits) and buttons of one page.
+3. loupe_steps: the step actions and the keys each needs (only when unsure).
+4. loupe_try {route, steps}: run the steps once without saving; fix what it reports.
+5. loupe_save {route, name, steps}: append the scenario to loupe.yaml (run:true saves only a PASS).
+6. loupe_check: run everything and read the short summary (detail:"failed" for the findings).
+The built-in checks (layout, looks, editing rules) need no YAML. Write YAML only for what is specific to this app: what should happen when this field gets this input.`
+
 // HandleRequest dispatches a single MCP JSON-RPC request.
 func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 	switch req.Method {
@@ -74,56 +83,12 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "loupe", "version": "0.3.0"},
+				"serverInfo":      map[string]any{"name": "loupe", "version": version},
+				"instructions":    instructions,
 			},
 		}
 	case "tools/list":
-		return rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"tools": []map[string]any{
-					{
-						"name":        "loupe_check",
-						"description": "Capture screenshots in parallel, run DOM layout/runtime audits, and generate a single Contact Sheet PNG for fast AI visual inspection.",
-						"inputSchema": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"config":      map[string]any{"type": "string", "description": "Path to loupe.yaml or loupe.json, including routes, personas, and targets"},
-								"url":         map[string]any{"type": "string", "description": "Base URL to inspect (e.g. http://localhost:8000/admin)"},
-								"out_dir":     map[string]any{"type": "string", "description": "Output directory (default .loupe/latest)"},
-								"cmd":         map[string]any{"type": "string", "description": "Optional local command to start the app before capture"},
-								"resource":    map[string]any{"type": "string", "description": "Optional resource slug to inspect"},
-								"routes":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit routes instead of auto-discovery"},
-								"auto_inputs": map[string]any{"type": "boolean", "description": "Run isolated automatic input checks (default true)"},
-								"dark":        map[string]any{"type": "boolean", "description": "Include dark mode variant"},
-								"mobile":      map[string]any{"type": "boolean", "description": "Include mobile viewport variant"},
-								"rtl":         map[string]any{"type": "boolean", "description": "Include RTL variant"},
-								"login_url":   map[string]any{"type": "string", "description": "Optional login URL"},
-								"email":       map[string]any{"type": "string", "description": "Optional login email"},
-								"password":    map[string]any{"type": "string", "description": "Optional login password"},
-								"concurrency": map[string]any{"type": "integer", "description": "Parallel tabs (default 4)"},
-							},
-							"anyOf": []map[string]any{{"required": []string{"url"}}, {"required": []string{"config"}}},
-						},
-					},
-					{
-						"name":        "loupe_diff",
-						"description": "Compare baseline and current Loupe capture directories and output changed pages plus a red-highlighted diff Contact Sheet PNG.",
-						"inputSchema": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"baseline_dir":  map[string]any{"type": "string", "description": "Path to baseline screenshot directory"},
-								"current_dir":   map[string]any{"type": "string", "description": "Path to current screenshot directory"},
-								"out_dir":       map[string]any{"type": "string", "description": "Output directory for diff images"},
-								"threshold_pct": map[string]any{"type": "number", "description": "Pixel diff percent threshold (default 0.05)"},
-							},
-							"required": []string{"baseline_dir", "current_dir"},
-						},
-					},
-				},
-			},
-		}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": toolList()}}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -132,40 +97,21 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: err.Error()}}
 		}
-		switch params.Name {
-		case "loupe_check":
-			rep, err := runCheck(ctx, params.Arguments)
-			if err != nil {
-				return toolErr(req.ID, err)
-			}
-			b, _ := json.MarshalIndent(rep, "", "  ")
-			return toolOK(req.ID, string(b))
-		case "loupe_diff":
-			var args struct {
-				BaselineDir  string  `json:"baseline_dir"`
-				CurrentDir   string  `json:"current_dir"`
-				OutDir       string  `json:"out_dir"`
-				ThresholdPct float64 `json:"threshold_pct"`
-			}
-			if err := json.Unmarshal(params.Arguments, &args); err != nil {
-				return toolErr(req.ID, err)
-			}
-			if args.ThresholdPct <= 0 {
-				args.ThresholdPct = 0.05
-			}
-			rep, err := audit.DiffDirs(args.BaselineDir, args.CurrentDir, args.OutDir, args.ThresholdPct)
-			if err != nil {
-				return toolErr(req.ID, err)
-			}
-			b, _ := json.MarshalIndent(rep, "", "  ")
-			return toolOK(req.ID, string(b))
-		default:
+		if len(params.Arguments) == 0 {
+			params.Arguments = json.RawMessage("{}")
+		}
+		text, err, known := callTool(ctx, params.Name, params.Arguments)
+		if !known {
 			return rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("unknown tool %q", params.Name)},
 			}
 		}
+		if err != nil {
+			return toolErr(req.ID, err)
+		}
+		return toolOK(req.ID, text)
 	default:
 		return rpcResponse{
 			JSONRPC: "2.0",
@@ -175,53 +121,97 @@ func HandleRequest(ctx context.Context, req rpcRequest) rpcResponse {
 	}
 }
 
-func runCheck(ctx context.Context, args json.RawMessage) (any, error) {
-	var input struct {
-		Config string `json:"config"`
+func callTool(ctx context.Context, name string, args json.RawMessage) (text string, err error, known bool) {
+	decode := func(v any) error {
+		if err := json.Unmarshal(args, v); err != nil {
+			return fmt.Errorf("arguments: %w", err)
+		}
+		return nil
 	}
-	if err := json.Unmarshal(args, &input); err != nil {
-		return nil, err
+	known = true
+	switch name {
+	case "loupe_check":
+		var a CheckArgs
+		if err = decode(&a); err == nil {
+			text, err = CheckText(ctx, a)
+		}
+	case "loupe_overview":
+		var a OverviewArgs
+		if err = decode(&a); err == nil {
+			text, err = OverviewText(ctx, a)
+		}
+	case "loupe_inspect":
+		var a InspectArgs
+		if err = decode(&a); err == nil {
+			text, err = InspectText(ctx, a)
+		}
+	case "loupe_steps":
+		text = stepsTable()
+	case "loupe_try":
+		var a TryArgs
+		if err = decode(&a); err == nil {
+			text, err = TryText(ctx, a)
+		}
+	case "loupe_save":
+		var a SaveArgs
+		if err = decode(&a); err == nil {
+			text, err = SaveText(ctx, a)
+		}
+	case "loupe_diff":
+		var a struct {
+			BaselineDir  string  `json:"baseline_dir"`
+			CurrentDir   string  `json:"current_dir"`
+			OutDir       string  `json:"out_dir"`
+			ThresholdPct float64 `json:"threshold_pct"`
+		}
+		if err = decode(&a); err == nil {
+			text, err = diffText(a.BaselineDir, a.CurrentDir, a.OutDir, a.ThresholdPct)
+		}
+	default:
+		known = false
 	}
-	opts := audit.Options{AutoInputs: true}
-	var cfg *config.File
-	var flags = make(map[string]bool)
-	if input.Config != "" {
-		var err error
-		cfg, _, err = config.Load(input.Config)
-		if err != nil {
-			return nil, err
-		}
-		// Match CLI check defaults for file-driven runs.
-		opts = audit.Options{AutoInputs: true, Dark: true, Mobile: true, ReuseBrowser: true, SessionCache: true, TLSWarnDays: 14}
-		cfg.ApplyToOptions(&opts, nil)
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(args, &fields); err != nil {
-			return nil, err
-		}
-		for key := range fields {
-			flags[key] = true
-		}
-		if flags["routes"] {
-			opts.RouteSpecs = nil
+	return text, err, known
+}
+
+// diffText summarises a directory comparison: the counts, the changed shots (largest change first) and the sheet.
+func diffText(baseline, current, out string, threshold float64) (string, error) {
+	if baseline == "" || current == "" {
+		return "", fmt.Errorf("baseline_dir and current_dir are required")
+	}
+	if threshold <= 0 {
+		threshold = 0.05
+	}
+	rep, err := audit.DiffDirs(baseline, current, out, threshold)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff: %d changed, %d unchanged, %d added, %d missing\n", rep.Changed, rep.Unchanged, len(rep.Added), len(rep.Missing))
+	changed := make([]int, 0, len(rep.Results))
+	for i, r := range rep.Results {
+		if r.Changed {
+			changed = append(changed, i)
 		}
 	}
-	if err := json.Unmarshal(args, &opts); err != nil {
-		return nil, err
+	sort.Slice(changed, func(x, y int) bool { return rep.Results[changed[x]].DiffPercent > rep.Results[changed[y]].DiffPercent })
+	for n, i := range changed {
+		if n == 30 {
+			fmt.Fprintf(&b, "... and %d more changed\n", len(changed)-30)
+			break
+		}
+		r := rep.Results[i]
+		fmt.Fprintf(&b, "CHANGED %s  %.2f%%  %s\n", r.Name, r.DiffPercent, r.DiffImagePath)
 	}
-	if cfg != nil && len(cfg.Targets) > 0 && !flags["url"] {
-		if flags["routes"] {
-			return nil, fmt.Errorf("configure routes per target or specify url")
-		}
-		var targets []watch.Target
-		for _, t := range cfg.BuildTargets(opts, flags) {
-			targets = append(targets, watch.Target{Name: t.Name, Options: t.Options})
-		}
-		if len(targets) == 0 {
-			return nil, fmt.Errorf("no configured target has a URL")
-		}
-		return watch.RunSweep(ctx, targets, cfg.Watch.Concurrency, nil), nil
+	for _, n := range rep.Added {
+		fmt.Fprintf(&b, "ADDED %s\n", n)
 	}
-	return audit.Run(ctx, opts)
+	for _, n := range rep.Missing {
+		fmt.Fprintf(&b, "MISSING %s\n", n)
+	}
+	if rep.DiffSheet != "" {
+		b.WriteString("sheet: " + rep.DiffSheet + "\n")
+	}
+	return b.String(), nil
 }
 
 func toolOK(id any, text string) rpcResponse {

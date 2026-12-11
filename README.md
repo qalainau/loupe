@@ -99,6 +99,10 @@ loupe report --in .loupe/latest --base .loupe/before --out acceptance-report.htm
 # Start stdio MCP server for Claude Code / Codex / Antigravity
 loupe mcp
 
+# What the MCP tools show, from the shell: the map of the app, and one page's fields and buttons
+loupe overview
+loupe inspect /shop/products/create
+
 # Only capture manifest routes whose schema hash changed since the last run
 loupe check --url http://localhost:8000/admin --affected
 
@@ -145,6 +149,21 @@ Every tab uses a fixed browser locale, so dates and `Intl` output do not depend 
 Captured PNGs retain their original pixels, and when a selector matches, Loupe saves its bounds in a `*.png.mask.json` file beside the image. Keep these files with the PNGs for `loupe diff`.
 
 Check the file locally with `loupe validate --config loupe.yaml`, or call the MCP `loupe_check` tool with `{"config":"loupe.yaml"}`.
+
+### Writing scenarios with an agent (MCP)
+
+`loupe mcp` gives an agent the tools to write a project-specific check without reading the whole app. Every reply is a short text; screenshots come back as file paths, never as data.
+
+| Tool | Returns |
+| --- | --- |
+| `loupe_overview` | one line per page: form fields, actions, editable surfaces, existing scenarios (about 60 bytes a page) |
+| `loupe_inspect {route}` | the page's fields (name, label, type, required, limits, short stable selector) and buttons, at most 4 KB; `section` and `offset` page through a long list |
+| `loupe_steps` | the step actions and the keys each needs (under 2 KB) |
+| `loupe_try {route, steps}` | PASS, or the failing step with the reason, a screenshot path and the page's JS exceptions and HTTP errors; wrong actions and keys are reported before anything runs |
+| `loupe_save {route, name, steps, run}` | appends the scenario to `routes:` of loupe.yaml and keeps the rest of the file as it is; with `run: true` only a PASS is saved |
+| `loupe_check` | the CLI summary plus the report and contact sheet paths; `detail: "failed"` adds up to 10 findings per FAIL or WARN shot |
+
+The built-in checks (layout, looks, editing rules) need no YAML. Write a scenario only for what is specific to the app: what should happen when this field gets this input. `loupe overview` and `loupe inspect <route>` print the same text as the first two tools.
 
 ### Skipping pages on purpose (`skip:`)
 
