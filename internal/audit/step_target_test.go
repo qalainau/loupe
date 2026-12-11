@@ -71,7 +71,7 @@ func failedStep(shot ShotResult) string {
 func TestSameLabelFailsWhenStrictAndWarnsOtherwise(t *testing.T) {
 	step := manifest.Step{Action: "fill", Label: "Search", Value: "x"}
 	got := failedStep(runTargetSteps(t, true, step))
-	if !strings.Contains(got, `label "Search" matches 2 controls: `) || !strings.Contains(got, `[aria-label="Search"] (in topbar)`) || !strings.Contains(got, "#table-search") || !strings.HasSuffix(got, "use selector") {
+	if !strings.Contains(got, `label "Search" matches 2 controls: `) || !strings.Contains(got, `[aria-label="Search"] (in topbar)`) || !strings.Contains(got, "#table-search") || !strings.HasSuffix(got, "use selector, or nth to pick one (1 to 2)") {
 		t.Fatalf("strict: %q", got)
 	}
 	shot := runTargetSteps(t, false, step)

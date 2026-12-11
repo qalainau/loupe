@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	neturl "net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -71,9 +72,18 @@ func TryText(ctx context.Context, a TryArgs) (string, error) {
 
 // runScenario runs the steps on route in a quiet one-shot check (no variants, no looks, no automatic input checks).
 func runScenario(ctx context.Context, t *target, route, name string, steps []manifest.Step) (string, error) {
-	dir, err := os.MkdirTemp("", "loupe-try-")
+	rep, err := runOnce(ctx, t, route, name, steps, func(o *audit.Options) { o.CaptureEnd = true })
 	if err != nil {
 		return "", err
+	}
+	return describeTry(rep, name, route), nil
+}
+
+// runOnce runs the steps once on route; adjust sets what the caller wants read at the end.
+func runOnce(ctx context.Context, t *target, route, name string, steps []manifest.Step, adjust func(*audit.Options)) (*audit.Report, error) {
+	dir, err := os.MkdirTemp("", "loupe-try-")
+	if err != nil {
+		return nil, err
 	}
 	opts := t.opts
 	off := false
@@ -86,14 +96,85 @@ func runScenario(ctx context.Context, t *target, route, name string, steps []man
 	opts.Affected, opts.All, opts.Resource = false, false, ""
 	opts.Concurrency, opts.OutDir = 1, dir
 	opts.StrictTargets = true
-	rep, err := audit.Run(ctx, opts)
-	if err != nil {
-		return "", err
-	}
-	return describeTry(rep, name), nil
+	adjust(&opts)
+	return audit.Run(ctx, opts)
 }
 
-func describeTry(rep *audit.Report, name string) string {
+// firstFailure is the line for the first step that did not pass ("" when none failed) and the screenshot to show.
+func firstFailure(shot audit.ShotResult) (line, snap string) {
+	for i, st := range shot.Steps {
+		if st.OK || st.Action == "cleanup" && st.Error == "" {
+			continue
+		}
+		reason := st.Error
+		verb := "FAIL"
+		if st.Skipped != "" {
+			verb, reason = "SKIPPED", st.Skipped
+		}
+		return fmt.Sprintf("%s at step %d (%s%s): %s", verb, i+1, st.Action, targetSuffix(st.Target), oneLine(reason)), st.SnapPath
+	}
+	return "", ""
+}
+
+const maxStateBytes = 400
+
+// stateLines says where the steps left the page: the url when it is not the route, the title, the notifications on
+// screen and the rows of the table, in at most maxStateBytes.
+func stateLines(es *audit.EndState, route string) string {
+	if es == nil {
+		return ""
+	}
+	build := func(titleMax, noteMax int) string {
+		var b strings.Builder
+		if es.URL != "" && !samePage(es.URL, route) {
+			b.WriteString("url: " + truncate(oneLine(es.URL), 120) + "\n")
+		}
+		if es.Title != "" {
+			b.WriteString("title: " + truncate(oneLine(es.Title), titleMax) + "\n")
+		}
+		if len(es.Notices) > 0 {
+			quoted := make([]string, len(es.Notices))
+			for i, n := range es.Notices {
+				quoted[i] = fmt.Sprintf("%q", truncate(oneLine(n), noteMax))
+			}
+			b.WriteString("notifications: " + strings.Join(quoted, ", ") + "\n")
+		}
+		if es.TableRows != nil {
+			fmt.Fprintf(&b, "table: %d rows\n", *es.TableRows)
+		}
+		return b.String()
+	}
+	out := build(80, 80)
+	if len(out) > maxStateBytes {
+		out = build(40, 40)
+	}
+	if len(out) > maxStateBytes {
+		out = strings.ToValidUTF8(out[:maxStateBytes-1], "") + "\n"
+	}
+	return out
+}
+
+// samePage says whether the page's path and query are the route that was opened.
+func samePage(current, route string) bool {
+	norm := func(r string) string {
+		if u, err := neturl.Parse(r); err == nil && u.Host != "" {
+			r = u.EscapedPath()
+			if u.RawQuery != "" {
+				r += "?" + u.RawQuery
+			}
+		}
+		if i := strings.IndexByte(r, '#'); i >= 0 {
+			r = r[:i]
+		}
+		if q := strings.IndexByte(r, '?'); q >= 0 {
+			return trimSlash(r[:q]) + r[q:]
+		}
+		return trimSlash(r)
+	}
+	return norm(current) == norm(route)
+}
+
+func describeTry(rep *audit.Report, name, route string) string {
 	if len(rep.Shots) == 0 {
 		if len(rep.SkippedRoutes) > 0 {
 			return "SKIPPED: " + rep.SkippedRoutes[0].Reason
@@ -103,28 +184,26 @@ func describeTry(rep *audit.Report, name string) string {
 	shot := rep.Shots[0]
 	var b strings.Builder
 	shotPath := shot.ImagePath
-	failed := false
-	for i, st := range shot.Steps {
-		if st.OK || st.Action == "cleanup" && st.Error == "" {
-			continue
+	line, snap := firstFailure(shot)
+	failed := line != ""
+	if failed {
+		b.WriteString(line + "\n")
+		if snap != "" {
+			shotPath = snap
 		}
-		failed = true
-		reason := st.Error
-		verb := "FAIL"
-		if st.Skipped != "" {
-			verb, reason = "SKIPPED", st.Skipped
-		}
-		fmt.Fprintf(&b, "%s at step %d (%s%s): %s\n", verb, i+1, st.Action, targetSuffix(st.Target), oneLine(reason))
-		if st.SnapPath != "" {
-			shotPath = st.SnapPath
-		}
-		break
-	}
-	if !failed {
+	} else {
 		fmt.Fprintf(&b, "PASS (%d steps)\n", countSteps(shot))
 	}
 	if shotPath != "" {
 		b.WriteString("screenshot: " + shotPath + "\n")
+	}
+	for i, st := range shot.Steps {
+		if st.Output != "" {
+			fmt.Fprintf(&b, "read %d: %s\n", i+1, st.Output)
+		}
+	}
+	if !failed {
+		b.WriteString(stateLines(shot.End, route))
 	}
 	lines := 0
 	emit := func(kind string, list []string) {

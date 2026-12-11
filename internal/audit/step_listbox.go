@@ -31,7 +31,7 @@ func selectKind(ctx context.Context, cl *cdp.Client, st manifest.Step) (kind, pr
 		const ctl = el.getAttribute('aria-controls') && document.getElementById(el.getAttribute('aria-controls'));
 		if (popup === 'listbox' || popup === 'true' || el.getAttribute('role') === 'combobox' || el.getAttribute('role') === 'listbox' || (ctl && ctl.getAttribute('role') === 'listbox')) return { kind: 'listbox' };
 		return { kind: 'other', err: describeEl_(el) };
-	})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text))
+	})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text))
 	if err := readJS(ctx, cl, expr, &out); err != nil {
 		return "", "", err
 	}
@@ -80,7 +80,7 @@ func listboxProbeJS(st manifest.Step, want string) string {
 			hits,
 			disabled: hits.length ? opts[hits[0]].matches('[aria-disabled=true], :disabled') : false,
 		};
-	})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(want))
+	})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(want))
 }
 
 type listboxState struct {
@@ -94,6 +94,20 @@ type listboxState struct {
 	Count       int      `json:"count"`
 	Hits        []int    `json:"hits"`
 	Disabled    bool     `json:"disabled"`
+}
+
+// whyNone says why no option matched: the options that are shown, or whether the list never opened or the search
+// found nothing.
+func (s listboxState) whyNone(want string) string {
+	switch {
+	case s.Count > 0:
+		return s.optionList()
+	case !s.Expanded && !s.ListVisible:
+		return "the list did not open"
+	case s.HasSearch:
+		return fmt.Sprintf("the list opened but the search for %q returned no options", want)
+	}
+	return "the list opened but shows no options"
 }
 
 func (s listboxState) optionList() string {
@@ -148,9 +162,9 @@ func selectListbox(ctx context.Context, cl *cdp.Client, st manifest.Step) (err e
 		}
 	}()
 	isInput := false
-	_ = readJS(ctx, cl, fmt.Sprintf(`(() => { %s const e = findEl(%s, %s, %s); return !!e && e.tagName === 'INPUT'; })()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)), &isInput)
+	_ = readJS(ctx, cl, fmt.Sprintf(`(() => { %s const e = findEl(%s, %s, %s); return !!e && e.tagName === 'INPUT'; })()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)), &isInput)
 	if !state.Expanded {
-		pt, perr := elementPoint(ctx, cl, st.Selector, st.Label, st.Text, "")
+		pt, perr := elementPointNth(ctx, cl, st.Selector, st.Label, st.Text, "", st.Nth)
 		if perr != nil {
 			return perr
 		}
@@ -167,9 +181,9 @@ func selectListbox(ctx context.Context, cl *cdp.Client, st manifest.Step) (err e
 	if state.HasSearch {
 		if !isInput {
 			// The search field takes the focus when the list opens; focus it anyway so the text goes there.
-			_ = evalStepJS(ctx, cl, fmt.Sprintf(`(() => { %s const t = findEl(%s, %s, %s); const id = t && t.getAttribute('aria-controls'); const i = Array.from(document.querySelectorAll('input')).find(i => i.getClientRects().length && ((id && i.getAttribute('aria-controls') === id) || (t && t.parentElement && t.parentElement.contains(i)))); if (i) { i.focus(); i.select(); } return ''; })()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
+			_ = evalStepJS(ctx, cl, fmt.Sprintf(`(() => { %s const t = findEl(%s, %s, %s); const id = t && t.getAttribute('aria-controls'); const i = Array.from(document.querySelectorAll('input')).find(i => i.getClientRects().length && ((id && i.getAttribute('aria-controls') === id) || (t && t.parentElement && t.parentElement.contains(i)))); if (i) { i.focus(); i.select(); } return ''; })()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
 		} else {
-			_ = evalStepJS(ctx, cl, fmt.Sprintf(`(() => { %s const t = findEl(%s, %s, %s); if (t) { t.focus(); t.select(); } return ''; })()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
+			_ = evalStepJS(ctx, cl, fmt.Sprintf(`(() => { %s const t = findEl(%s, %s, %s); if (t) { t.focus(); t.select(); } return ''; })()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
 		}
 		if _, err = cl.Call(ctx, "Input.insertText", map[string]any{"text": st.Value}); err != nil {
 			return err
@@ -188,7 +202,7 @@ func selectListbox(ctx context.Context, cl *cdp.Client, st manifest.Step) (err e
 		}
 	}
 	if len(state.Hits) == 0 {
-		return fmt.Errorf("no option %q in the list of %s; %s", st.Value, stepTargetSummary(st), state.optionList())
+		return fmt.Errorf("no option %q in the list of %s; %s", st.Value, stepTargetSummary(st), state.whyNone(st.Value))
 	}
 	if len(state.Hits) > 1 {
 		var names []string
@@ -202,7 +216,7 @@ func selectListbox(ctx context.Context, cl *cdp.Client, st manifest.Step) (err e
 	if state.Disabled {
 		return fmt.Errorf("option %q is disabled", st.Value)
 	}
-	mark := fmt.Sprintf(`(() => { %s const t = findEl(%s, %s, %s); const id = t && t.getAttribute('aria-controls'); let list = id && document.getElementById(id); if (!list || list.getAttribute('role') !== 'listbox') list = Array.from(document.querySelectorAll('[role=listbox]')).find(l => l.getClientRects().length); const opts = list ? Array.from(list.querySelectorAll('[role=option]')).filter(o => o.getClientRects().length) : []; for (const o of document.querySelectorAll('[%s]')) o.removeAttribute('%s'); const o = opts[%d]; if (!o) return 'option vanished'; o.setAttribute('%s', '1'); return ''; })()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), pickMarker, pickMarker, state.Hits[0], pickMarker)
+	mark := fmt.Sprintf(`(() => { %s const t = findEl(%s, %s, %s); const id = t && t.getAttribute('aria-controls'); let list = id && document.getElementById(id); if (!list || list.getAttribute('role') !== 'listbox') list = Array.from(document.querySelectorAll('[role=listbox]')).find(l => l.getClientRects().length); const opts = list ? Array.from(list.querySelectorAll('[role=option]')).filter(o => o.getClientRects().length) : []; for (const o of document.querySelectorAll('[%s]')) o.removeAttribute('%s'); const o = opts[%d]; if (!o) return 'option vanished'; o.setAttribute('%s', '1'); return ''; })()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), pickMarker, pickMarker, state.Hits[0], pickMarker)
 	if err = evalStepJS(ctx, cl, mark); err != nil {
 		return err
 	}

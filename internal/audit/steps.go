@@ -67,7 +67,8 @@ type StepResult struct {
 	Tab          string `json:"tab,omitempty"`
 	FaultApplied bool   `json:"fault_applied,omitempty"`
 	Skipped      string `json:"skipped,omitempty"`
-	Note         string `json:"note,omitempty"` // the step ran, but its target was not the only match (a WARN of the shot)
+	Note         string `json:"note,omitempty"`   // the step ran, but its target was not the only match (a WARN of the shot)
+	Output       string `json:"output,omitempty"` // what a read step found
 	Action       string `json:"action"`
 	Target       string `json:"target,omitempty"`
 	OK           bool   `json:"ok"`
@@ -79,14 +80,22 @@ type StepResult struct {
 // Shared JS helper to resolve an element by CSS selector, form label, or visible text. resolveEl returns
 // {el, err, cands, by}: err is a reason the step cannot run, cands the elements that matched equally well (for the
 // "more than one" check) and by the key they matched on. findEl keeps the older "just the element" shape.
+// A step's nth (1-based, see locateJS) picks one of several matches instead of failing the step.
 const locateElementJS = `
 const SUBMIT_TARGET = '@@submit';
-const normT_ = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+// foldText_ makes two spellings of the same text equal: Unicode hyphens become "-", no-break and thin spaces become
+// a space, zero-width characters and soft hyphens vanish.
+const foldText_ = s => String(s == null ? '' : s).replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[\u00A0\u2000-\u200A\u202F\u205F]/g, ' ').replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, '');
+const normT_ = s => foldText_(s).replace(/\s+/g, ' ').trim().toLowerCase();
 const visibleEl_ = el => {
   const r = el.getBoundingClientRect();
   return (r.width > 0 || r.height > 0) && getComputedStyle(el).visibility !== 'hidden';
 };
 const chromeEl_ = el => !!el.closest('nav, aside, [role=navigation], [role=search], .fi-sidebar, .fi-topbar, .fi-global-search');
+const toolbarEl_ = el => !!el.closest('[role=toolbar], .fi-fo-rich-editor, .tiptap, .ProseMirror, .trix-button-row');
+const menuEl_ = el => !!el.closest('[role=menu], .fi-user-menu, .fi-dropdown-panel, [data-user-menu]');
+const LOGOUT_ = /log[\s_-]?out|sign[\s_-]?out|ログアウト|サインアウト/i;
+const logoutEl_ = el => [el.form && el.form.getAttribute('action'), el.getAttribute('formaction'), el.getAttribute('wire:click'), el.getAttribute('aria-label'), el.innerText || el.value].some(h => LOGOUT_.test(h || ''));
 const elText_ = el => normT_(el.innerText || el.value || el.getAttribute('aria-label') || el.textContent);
 const describeEl_ = el => {
   let s = '';
@@ -101,15 +110,64 @@ const describeEl_ = el => {
 };
 const innermost_ = els => els.filter(a => !els.some(b => b !== a && a.contains(b)));
 const BROAD_TEXT_ = '[role=option], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=tab], [role=treeitem], [role=listitem], li, td, th, label, summary';
+const SHOWN_BUTTONS_ = 'button, a[href], input[type="submit"], input[type="button"], [role="button"]';
+const quoteList_ = (list, max) => list.slice(0, max).map(t => '"' + t.slice(0, 40) + '"').join(', ');
+const wordsOf_ = s => normT_(s).match(/[\p{L}\p{N}]{3,}/gu) || [];
+// nearest_ puts the texts that share a word with the wanted one (or contain it, or sit inside it) first.
+const nearest_ = (want, texts) => {
+  const ws = wordsOf_(want), w = normT_(want);
+  const scored = [];
+  texts.forEach((t, i) => {
+    const n = normT_(t);
+    if (!n) return;
+    let score = wordsOf_(n).filter(x => ws.includes(x)).length;
+    if (w && (n.includes(w) || w.includes(n))) score += 3;
+    if (score > 0) scored.push({ t, i, score });
+  });
+  scored.sort((a, b) => b.score - a.score || a.i - b.i);
+  return scored.map(x => x.t);
+};
+const uniqueTexts_ = els => { const out = []; for (const e of els) { const t = (e.innerText || e.value || e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim(); if (t && !out.includes(t)) out.push(t); } return out; };
+const noTextTarget_ = text => {
+  const shown = Array.from(document.querySelectorAll(SHOWN_BUTTONS_)).filter(visibleEl_);
+  const close = nearest_(text, uniqueTexts_(shown));
+  if (close.length) return 'no clickable element with text "' + text + '"; closest: ' + quoteList_(close, 5);
+  const plain = shown.filter(e => !chromeEl_(e) && !toolbarEl_(e) && !logoutEl_(e) && e.tagName !== 'A');
+  const names = uniqueTexts_(plain.length ? plain : shown);
+  return 'no clickable element with text "' + text + '"; ' + (names.length ? 'visible buttons: ' + quoteList_(names, 8) : 'there are no visible buttons');
+};
+const noLabelTarget_ = label => {
+  const fields = Array.from(document.querySelectorAll('input, select, textarea')).filter(e => e.type !== 'hidden' && e.type !== 'submit' && e.type !== 'button' && visibleEl_(e) && !chromeEl_(e));
+  const names = [];
+  for (const e of fields) {
+    const t = ((e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : '') || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+    if (t && !names.includes(t)) names.push(t);
+  }
+  const close = nearest_(label, names);
+  const ordered = close.concat(names.filter(n => !close.includes(n)));
+  return 'no field with label "' + label + '"; ' + (ordered.length ? 'visible fields: ' + quoteList_(ordered, 8) : 'there are no visible fields');
+};
 const resolveEl = (sel, label, text) => {
   const out = { el: null, err: '', cands: [], by: '' };
+  const nth = (typeof NTH_ === 'number' && NTH_ > 0) ? NTH_ : 0;
+  const pick = (list, what) => {
+    if (nth > list.length) { out.err = 'nth ' + nth + ' is out of range: ' + what + ' matches ' + list.length; return false; }
+    out.el = list[nth - 1]; out.cands = [out.el];
+    return true;
+  };
   if (sel === SUBMIT_TARGET) {
     const all = Array.from(document.querySelectorAll('button[type="submit"], input[type="submit"], button:not([type])')).filter(e => e.matches('[type=submit]') || e.form);
-    const usable = all.filter(e => visibleEl_(e) && !e.matches(':disabled'));
-    const main = usable.filter(e => !chromeEl_(e));
-    const cands = main.length ? main : usable;
     if (!all.length) { out.err = 'no submit button found; try {"action":"click","text":"<button text>"} (loupe_inspect lists the buttons)'; return out; }
-    out.el = (cands.length ? cands : all)[0];
+    const cands = all.filter(e => visibleEl_(e) && !e.matches(':disabled') && !chromeEl_(e) && !menuEl_(e) && !logoutEl_(e));
+    if (!cands.length) {
+      const shown = Array.from(document.querySelectorAll(SHOWN_BUTTONS_)).filter(e => visibleEl_(e) && !e.matches(':disabled') && !chromeEl_(e) && !toolbarEl_(e) && !menuEl_(e) && !logoutEl_(e) && e.tagName !== 'A');
+      const names = uniqueTexts_(shown);
+      const off = uniqueTexts_(all.filter(e => visibleEl_(e) && e.matches(':disabled') && !chromeEl_(e) && !menuEl_(e) && !logoutEl_(e)));
+      out.err = 'no visible submit button; ' + (names.length ? 'visible buttons: ' + quoteList_(names, 8) : 'there are no visible buttons') + (off.length ? '; disabled submit: ' + quoteList_(off, 3) : '');
+      return out;
+    }
+    if (nth) { pick(cands, 'submit'); return out; }
+    out.el = cands[0];
     out.cands = cands;
     out.by = 'submit';
     return out;
@@ -119,18 +177,21 @@ const resolveEl = (sel, label, text) => {
     try { all = Array.from(document.querySelectorAll(sel)); }
     catch (e) { out.err = 'selector is not valid CSS: ' + sel + '; to match by text add "text": "..."'; return out; }
     if (all.length) {
-      if (!text) { out.el = all[0]; return out; }
+      if (!text) {
+        if (nth) pick(all, 'selector ' + sel); else out.el = all[0];
+        return out;
+      }
       const want = normT_(text);
       let m = all.filter(e => elText_(e) === want);
       if (!m.length) m = all.filter(e => elText_(e).includes(want));
       if (!m.length) {
-        const seen = [];
-        for (const e of all) { const t = (e.innerText || e.value || e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim(); if (t && !seen.includes(t)) seen.push(t); }
+        const seen = uniqueTexts_(all);
         out.err = 'no ' + sel + ' with text "' + text + '"; found: ' + (seen.slice(0, 5).map(t => '"' + t.slice(0, 40) + '"').join(', ') || 'no text') + (seen.length > 5 ? ', ...' : '');
         return out;
       }
       const vm = m.filter(visibleEl_);
-      out.el = (vm.length ? vm : m)[0];
+      const pool = vm.length ? vm : m;
+      if (nth) pick(pool, 'selector ' + sel + ' with text "' + text + '"'); else out.el = pool[0];
       return out;
     }
     if (text) { out.err = 'no ' + sel + ' with text "' + text + '"; found: nothing matches the selector'; return out; }
@@ -162,47 +223,86 @@ const resolveEl = (sel, label, text) => {
       else if (al.includes(needle) || ph.includes(needle)) add(el, false);
     }
     if (ordered.length) {
-      out.el = exact.length ? exact[0] : ordered[0];
-      out.cands = (exact.length ? exact : ordered).filter(visibleEl_);
+      const pool = exact.length ? exact : ordered;
       out.by = 'label';
+      if (nth) {
+        const vis = pool.filter(visibleEl_);
+        pick(vis.length ? vis : pool, 'label "' + label + '"');
+        return out;
+      }
+      out.el = pool[0];
+      out.cands = pool.filter(visibleEl_);
       return out;
     }
   }
   if (text) {
-    const needle = text.trim().toLowerCase();
-    const textOf = el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+    const needle = normT_(text);
+    const textOf = el => normT_(el.innerText || el.value || el.getAttribute('aria-label'));
     const shown = Array.from(document.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]')).filter(el => { const r = el.getBoundingClientRect(); return r.width || r.height; });
     const broad = Array.from(document.querySelectorAll(BROAD_TEXT_)).filter(el => { const r = el.getBoundingClientRect(); return r.width || r.height; });
-    const broadText = el => (el.innerText || el.textContent || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const broadText = el => normT_(el.innerText || el.textContent);
     for (const tier of [shown.filter(el => textOf(el) === needle), shown.filter(el => textOf(el).includes(needle)),
                         broad.filter(el => broadText(el) === needle), broad.filter(el => broadText(el).includes(needle))]) {
       const c = innermost_(tier);
-      if (c.length) { out.el = c[0]; out.cands = c; out.by = 'text'; return out; }
+      if (c.length) {
+        out.by = 'text';
+        if (nth) { pick(c, 'text "' + text + '"'); return out; }
+        out.el = c[0]; out.cands = c;
+        return out;
+      }
     }
+  }
+  if (!out.err && !sel) {
+    if (text) out.err = noTextTarget_(text);
+    else if (label) out.err = noLabelTarget_(label);
   }
   return out;
 };
 const findEl = (sel, label, text) => resolveEl(sel, label, text).el;
 `
 
-// pageProblemsJS defines pageProblems_(), the validation messages visible on the page right now (invalid fields,
-// alerts, aria-invalid fields with a description), at most 3, for the failure text of text assertions.
+// locateJS is locateElementJS for a step that names the nth match (nth 0: the first, or the only one).
+func locateJS(nth int) string {
+	return fmt.Sprintf("const NTH_ = %d;\n", nth) + locateElementJS
+}
+
+// pageProblemsJS defines scopeText_ (the visible text of the elements a selector names, or of the whole page) and
+// pageProblems_(), what the page says is wrong right now, for the failure text of text assertions: the field the
+// browser's own validation stopped on (only when it has the focus, so a pristine form says nothing) and up to 3
+// messages the app drew (aria-invalid fields, messages beside a field, [role=alert]). It needs locateElementJS.
 const pageProblemsJS = `
+const scopeText_ = sel => {
+  if (!sel) return { txt: (document.body && document.body.innerText) || '' };
+  let els = [];
+  try { els = Array.from(document.querySelectorAll(sel)); } catch (e) { return { err: 'selector is not valid CSS: ' + sel }; }
+  if (!els.length) return { err: 'selector matches nothing: ' + sel };
+  return { txt: els.filter(e => e.getClientRects().length).map(e => e.innerText || '').join('\n') };
+};
 const pageProblems_ = () => {
-  const out = [];
-  const add = s => { s = (s || '').replace(/\s+/g, ' ').trim().slice(0, 90); if (s && !out.includes(s) && out.length < 3) out.push(s); };
-  const name = e => (e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : e.getAttribute('aria-label') || e.name || e.id || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
-  for (const e of document.querySelectorAll('input, select, textarea')) {
-    if (out.length >= 3) break;
-    if (e.type === 'hidden' || !e.getClientRects().length) continue;
-    if (e.matches(':invalid') && e.validationMessage) add(name(e) + ': ' + e.validationMessage);
-    else if (e.getAttribute('aria-invalid') === 'true') {
-      const d = (e.getAttribute('aria-describedby') || e.getAttribute('aria-errormessage') || '').split(/\s+/).map(i => document.getElementById(i)).filter(Boolean).map(x => x.innerText || x.textContent).join(' ');
-      if (d.trim()) add(name(e) + ': ' + d);
-    }
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+  const name = e => clean((e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : e.getAttribute('aria-label') || e.name || e.id || '').replace(/\*/g, ''));
+  const shown = e => e.type !== 'hidden' && e.getClientRects().length > 0;
+  let out = '';
+  const a = document.activeElement;
+  if (a && a.matches && a.matches('input, select, textarea') && shown(a) && a.matches(':invalid') && a.validationMessage) {
+    out += '; browser validation stopped the submit at "' + name(a) + '": ' + clean(a.validationMessage);
   }
-  for (const a of document.querySelectorAll('[role=alert]')) if (a.getClientRects().length) add('alert: ' + (a.innerText || a.textContent));
-  return out.length ? '; validation messages: ' + out.map(m => '"' + m + '"').join(', ') : '';
+  const errs = [];
+  const add = s => { s = clean(s); if (s && !errs.includes(s) && errs.length < 3) errs.push(s); };
+  const NEAR = '[data-validation-error], .fi-fo-field-wrp-error-message, .invalid-feedback, .field-error, .error-message, .help-block, [class*="error-message"], [class*="validation-error"], p.text-danger-600, p.text-red-600, .text-danger';
+  for (const e of document.querySelectorAll('input, select, textarea')) {
+    if (errs.length >= 3) break;
+    if (!shown(e)) continue;
+    if (e.getAttribute('aria-invalid') === 'true') {
+      const d = (e.getAttribute('aria-describedby') || e.getAttribute('aria-errormessage') || '').split(/\s+/).map(i => document.getElementById(i)).filter(Boolean).map(x => x.innerText || x.textContent).join(' ');
+      if (clean(d)) { add(name(e) + ': ' + d); continue; }
+    }
+    const box = e.closest('.fi-fo-field-wrp, .form-group, .field, fieldset') || e.parentElement;
+    const msg = box && Array.from(box.querySelectorAll(NEAR)).find(x => x.getClientRects().length && clean(x.innerText || x.textContent));
+    if (msg) add(name(e) + ': ' + (msg.innerText || msg.textContent));
+  }
+  for (const al of document.querySelectorAll('[role=alert]')) if (al.getClientRects().length) add(al.innerText || al.textContent);
+  return out + (errs.length ? '; page errors: ' + errs.map(m => '"' + m + '"').join(', ') : '');
 };
 `
 
@@ -399,7 +499,7 @@ func runSteps(
 				sel = submitTarget
 			}
 			var pt point
-			pt, err = elementPoint(ctx, cl, sel, st.Label, st.Text, st.Position)
+			pt, err = elementPointNth(ctx, cl, sel, st.Label, st.Text, st.Position, st.Nth)
 			if err == nil {
 				err = dispatchClick(ctx, cl, pt, st.Action)
 			}
@@ -424,7 +524,10 @@ func runSteps(
 				el.dispatchEvent(new Event('change', { bubbles: true }));
 				el.dispatchEvent(new Event('blur', { bubbles: true }));
 				return '';
-			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value), jsStr(st.Value)))
+			})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value), jsStr(st.Value)))
+			if err == nil {
+				settleInput(ctx, cl, st, inflightCount, netIntercept)
+			}
 
 		case "select":
 			var kind, why string
@@ -462,7 +565,10 @@ func runSteps(
 				el.dispatchEvent(new Event('input', { bubbles: true }));
 				el.dispatchEvent(new Event('change', { bubbles: true }));
 				return '';
-			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value)))
+			})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value)))
+			if err == nil {
+				settleInput(ctx, cl, st, inflightCount, netIntercept)
+			}
 
 		case "check", "uncheck":
 			want := st.Action == "check"
@@ -474,10 +580,13 @@ func runSteps(
 					el.click();
 				}
 				return '';
-			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), want))
+			})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), want))
+			if err == nil {
+				settleInput(ctx, cl, st, inflightCount, netIntercept)
+			}
 
 		case "drag":
-			from, pErr := elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
+			from, pErr := elementPointNth(ctx, cl, st.Selector, st.Label, st.Text, "", st.Nth)
 			if pErr != nil {
 				err = fmt.Errorf("drag source %s: %w", stepTargetSummary(st), pErr)
 			} else {
@@ -491,7 +600,7 @@ func runSteps(
 		case "wheel":
 			pt := point{X: float64(spec.Width) / 2, Y: float64(spec.Height) / 2}
 			if st.Selector != "" || st.Label != "" || st.Text != "" {
-				pt, err = elementCenter(ctx, cl, st.Selector, st.Label, st.Text)
+				pt, err = elementPointNth(ctx, cl, st.Selector, st.Label, st.Text, "", st.Nth)
 				if err != nil {
 					break
 				}
@@ -508,15 +617,18 @@ func runSteps(
 					if (!el) return 'type target not found: ' + %s;
 					el.focus();
 					return '';
-				})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st))))
+				})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st))))
 			}
 			if err == nil {
 				_, err = cl.Call(ctx, "Input.insertText", map[string]any{"text": st.Value})
 			}
+			if err == nil {
+				settleInput(ctx, cl, st, inflightCount, netIntercept)
+			}
 
 		case "press":
 			if st.Selector != "" || st.Label != "" || st.Text != "" {
-				err = evalStepJS(ctx, cl, fmt.Sprintf(`(()=>{%s;const el=findEl(%s,%s,%s);if(!el)return 'key target unavailable';el.focus();return document.activeElement===el?'':'key target not focused'})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
+				err = evalStepJS(ctx, cl, fmt.Sprintf(`(()=>{%s;const el=findEl(%s,%s,%s);if(!el)return 'key target unavailable';el.focus();return document.activeElement===el?'':'key target not focused'})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text)))
 				if err != nil {
 					break
 				}
@@ -578,7 +690,8 @@ func runSteps(
 		case "assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected", "assert_order", "assert_inside":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
                 %s
-                const e=document.querySelector(%s),action=%s;
+                const action=%s;
+                const e=(action==='assert_order'||action==='assert_inside')?document.querySelector(%s):findEl(%s,%s,%s);
                 if(!e)return 'assertion target missing: '+%s;
                 const order=%s;
                 if(action==='assert_order'){
@@ -613,7 +726,7 @@ func runSteps(
                 };
                 const st=states[action];
                 return st[0]?'':'expected '+st[1]+', got '+st[2]
-            })()`, locateElementJS, jsStr(st.Selector), jsStr(st.Action), jsStr(st.Selector), jsStr(st.Value), jsStr(st.ToSelector), jsStr(st.ToSelector), jsStr(st.ToSelector)))
+            })()`, locateJS(st.Nth), jsStr(st.Action), jsStr(st.Selector), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value), jsStr(st.ToSelector), jsStr(st.ToSelector), jsStr(st.ToSelector)))
 		case "assert_invalid", "assert_valid":
 			wantValid := st.Action == "assert_valid"
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
@@ -625,7 +738,7 @@ func runSteps(
 					return 'expected valid=' + %t + ', got valid=' + valid + ' (msg: ' + (el.validationMessage || '') + ')';
 				}
 				return '';
-			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), wantValid, wantValid))
+			})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), wantValid, wantValid))
 
 		case "scroll":
 			target := st.Value
@@ -650,16 +763,17 @@ func runSteps(
 		case "wait_text":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
 				%s
-				const needle = %s;
+				%s
+				const needle = foldText_(%s), sel = %s;
 				const deadline = Date.now() + 4000;
 				const check = () => {
-					const txt = (document.body && document.body.innerText) || '';
-					if (txt.includes(needle)) return resolve('');
-					if (Date.now() > deadline) return resolve('timed out waiting for text: ' + needle + pageProblems_());
+					const sc = scopeText_(sel);
+					if (!sc.err && foldText_(sc.txt).includes(needle)) return resolve('');
+					if (Date.now() > deadline) return resolve((sc.err ? sc.err + '; ' : '') + 'timed out waiting for text: ' + %s + (sel ? ' in ' + sel : '') + pageProblems_());
 					setTimeout(check, 35);
 				};
 				check();
-			})`, pageProblemsJS, jsStr(st.Value)))
+			})`, locateJS(0), pageProblemsJS, jsStr(st.Value), jsStr(st.Selector), jsStr(st.Value)))
 
 		case "wait_selector", "wait_visible", "wait_hidden":
 			err = evalStepPromiseJS(ctx, cl, fmt.Sprintf(`new Promise(resolve => {
@@ -678,15 +792,35 @@ func runSteps(
 		case "assert_text":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
 				%s
-				const txt = (document.body && document.body.innerText) || '';
-				return txt.includes(%s) ? '' : ('text ' + JSON.stringify(%s) + ' not found' + pageProblems_());
-			})()`, pageProblemsJS, jsStr(st.Value), jsStr(st.Value)))
+				%s
+				const sel = %s, sc = scopeText_(sel);
+				if (sc.err) return sc.err;
+				return foldText_(sc.txt).includes(foldText_(%s)) ? '' : ('text ' + JSON.stringify(%s) + ' not found' + (sel ? ' in ' + sel : '') + pageProblems_());
+			})()`, locateJS(0), pageProblemsJS, jsStr(st.Selector), jsStr(st.Value), jsStr(st.Value)))
 
 		case "assert_no_text":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
-				const txt = (document.body && document.body.innerText) || '';
-				return !txt.includes(%s) ? '' : ('unexpected text still present: ' + %s);
-			})()`, jsStr(st.Value), jsStr(st.Value)))
+				%s
+				%s
+				const sel = %s, sc = scopeText_(sel);
+				if (sc.err) return sc.err;
+				return !foldText_(sc.txt).includes(foldText_(%s)) ? '' : ('unexpected text still present: ' + %s + (sel ? ' in ' + sel : ''));
+			})()`, locateJS(0), pageProblemsJS, jsStr(st.Selector), jsStr(st.Value), jsStr(st.Value)))
+
+		case "assert_count":
+			err = evalStepJS(ctx, cl, assertCountJS(st))
+
+		case "assert_visible", "assert_hidden":
+			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
+				%s
+				const el = findEl(%s, %s, %s);
+				const shown = !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+				if (%t) return shown ? '' : ((el ? 'expected visible, but it is hidden: ' : 'expected visible, but nothing matches: ') + %s);
+				return shown ? 'expected hidden, but it is visible: ' + %s : '';
+			})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), st.Action == "assert_visible", jsStr(stepTargetSummary(st)), jsStr(stepTargetSummary(st))))
+
+		case "read":
+			res.Output, err = readStep(ctx, cl, st)
 
 		case "assert_selector":
 			err = evalStepJS(ctx, cl, fmt.Sprintf(`(() => {
@@ -707,7 +841,7 @@ func runSteps(
 				const got = String(el.value ?? '');
 				const want = %s;
 				return got === want ? '' : ('expected value ' + JSON.stringify(want) + ', got ' + JSON.stringify(got));
-			})()`, locateElementJS, jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value)))
+			})()`, locateJS(st.Nth), jsStr(st.Selector), jsStr(st.Label), jsStr(st.Text), jsStr(stepTargetSummary(st)), jsStr(st.Value)))
 
 		case "assert_no_overflow":
 			err = evalStepJS(ctx, cl, `(() => {

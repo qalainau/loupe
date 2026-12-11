@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -44,19 +45,18 @@ var stepDocs = []stepDoc{
 	{"basic", []string{"submit"}, "(none) or selector|label|text", nil, "press the page's submit button", `{"action":"%s"}`},
 	{"basic", []string{"fill"}, "selector|label|text, value", []string{"target"}, "set the value", `{"action":"fill","label":"Name","value":"Blue widget"}`},
 	{"basic", []string{"select"}, "selector|label|text, value", []string{"target", "value"}, "pick the option by text or value (<select>, or a button/combobox that opens a list)", `{"action":"%s","label":"Brand","value":"DuBuque Ltd"}`},
-	{"basic", []string{"type", "press"}, "value (+ selector|label|text)", nil, "type: keys into the focused or named field; press: key combo, default Enter", `{"action":"press","value":"Tab"}`},
-	{"basic", []string{"wheel", "scroll"}, "dx,dy / value=top|bottom|px (+ selector)", nil, "scroll", `{"action":"scroll","value":"bottom"}`},
-	{"basic", []string{"drag"}, "selector|label|text, to_selector or dx,dy", []string{"target"}, "drag it onto to_selector, or by dx,dy pixels", `{"action":"%s","selector":"#a","to_selector":"#b"}`},
-	{"basic", []string{"wait_text", "assert_text", "assert_no_text", "assert_url"}, "value", []string{"value"}, "page text / part of the URL", `{"action":"%s","value":"Saved"}`},
+	{"basic", []string{"type", "press"}, "value (+ selector|label|text)", nil, "type: keys into the focused/named field; press: key combo, default Enter", `{"action":"press","value":"Tab"}`},
+	{"basic", []string{"wait_text", "assert_text", "assert_no_text"}, "value (+ selector)", []string{"value"}, "page text; with selector only the text inside it: {\"action\":\"assert_no_text\",\"selector\":\"tbody\",\"value\":\"Cancelled\"}", `{"action":"%s","value":"Saved"}`},
+	{"basic", []string{"assert_url"}, "value", []string{"value"}, "part of the URL", `{"action":"%s","value":"/orders"}`},
+	{"basic", []string{"assert_count"}, "selector, value (+ text)", []string{"selector", "value"}, "visible matches of selector (containing text); value 10, 0, >=1: {\"action\":\"assert_count\",\"selector\":\"tbody tr\",\"text\":\"Shipped\",\"value\":\"10\"}", `{"action":"%s","selector":"tbody tr","value":">=1"}`},
+	{"basic", []string{"read"}, "value, selector or text", nil, "checks nothing, shows in the reply: value = JS expression, selector = count + first texts, text = buttons containing it", `{"action":"%s","selector":"tbody tr"}`},
 	{"basic", []string{"wait_selector", "wait_visible", "wait_hidden", "assert_selector"}, "selector", []string{"selector"}, "element exists / is shown / is hidden", exSel},
+	{"basic", []string{"assert_visible", "assert_hidden"}, "selector|label|text", []string{"target"}, "shown / not shown now", `{"action":"%s","label":"Name"}`},
 	{"basic", []string{"assert_value"}, "selector|label|text, value", []string{"target"}, "field equals value", `{"action":"%s","label":"Slug","value":"blue-widget"}`},
-	{"basic", []string{"assert_valid", "assert_invalid"}, "selector|label|text", []string{"target"}, "field passes / fails the browser's validation", `{"action":"%s","label":"Price"}`},
-	{"basic", []string{"assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected"}, "selector", []string{"selector"}, "control state", exSel},
-	{"basic", []string{"assert_order"}, "selector (the parent), value", []string{"selector", "value"}, "children appear in this order; value is a JSON list of selectors", `{"action":"%s","selector":"ul#items","value":"[\"#a\",\"#b\"]"}`},
-	{"basic", []string{"assert_inside"}, "selector, to_selector", []string{"selector", "to_selector"}, "selector is inside to_selector", `{"action":"%s","selector":"#card","to_selector":"#column-2"}`},
+	{"basic", []string{"assert_valid", "assert_invalid"}, "selector|label|text", []string{"target"}, "passes / fails browser validation", `{"action":"%s","label":"Price"}`},
+	{"basic", []string{"assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled", "assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected"}, "selector|label|text", []string{"target"}, "control state", `{"action":"%s","label":"Laravel"}`},
 	{"basic", []string{"eval", "assert_eval", "wait_fn", "stays"}, "value (stays: + duration_ms)", []string{"value"}, "JS; assert_eval / wait_fn need it truthy, stays: truthy for duration_ms", `{"action":"assert_eval","value":"document.title.includes('Orders')"}`},
 	{"basic", []string{"snap", "looks"}, "name (optional)", nil, "screenshot / looks checks at this point", `{"action":"%s","name":"after-save"}`},
-	{"basic", []string{"assert_no_overflow"}, "(none)", nil, "no horizontal scrollbar", `{"action":"%s"}`},
 
 	{"forms", []string{"remember_value", "assert_original_value"}, "selector", []string{"selector"}, "remember a field's value / assert it is unchanged", exSel},
 	{"forms", []string{"require_change"}, "selector, value", []string{"selector", "value"}, "SKIPPED unless the field's value differs from value", `{"action":"%s","selector":"#qty","value":"5"}`},
@@ -70,6 +70,10 @@ var stepDocs = []stepDoc{
 	{"forms", []string{"arm_cleanup"}, "selector (+ value, to_selector, cleanup_guard)", []string{"selector"}, "after the run open path value (optional) and click selector, e.g. a delete button; cleanup_guard {absent, values} checks it is the test record", `{"action":"%s","selector":"#delete","value":"/orders/5/edit"}`},
 	{"forms", []string{"confirm_cleanup"}, "(none)", nil, "the cleanup guard is satisfied", `{"action":"%s"}`},
 
+	{"records", []string{"drag"}, "selector|label|text, to_selector or dx,dy", []string{"target"}, "drag it onto to_selector, or by dx,dy pixels", `{"action":"%s","selector":"#a","to_selector":"#b"}`},
+	{"records", []string{"assert_order"}, "selector (the parent), value", []string{"selector", "value"}, "children appear in this order; value is a JSON list of selectors", `{"action":"%s","selector":"ul#items","value":"[\"#a\",\"#b\"]"}`},
+	{"records", []string{"assert_inside"}, "selector, to_selector", []string{"selector", "to_selector"}, "selector is inside to_selector", `{"action":"%s","selector":"#card","to_selector":"#column-2"}`},
+	{"records", []string{"assert_no_overflow"}, "(none)", nil, "no horizontal scrollbar", `{"action":"%s"}`},
 	{"records", []string{"remember_records", "reveal_record", "assert_records"}, "selector (a row), record, value", []string{"selector", "record"}, "record: {key, field, target, neighbor, viewport?}. remember_records stores every row's field; assert_records expects target's field = value and the others unchanged; reveal_record scrolls target into view", `{"action":"%s","selector":".row","record":{"key":"data-id","field":"input","target":"3","neighbor":"4"},"value":"New"}`},
 	{"records", []string{"remember_record_order", "assert_record_order"}, "selector, value (attribute, optional)", []string{"selector"}, "remember the order of the records (value = attribute naming each one, else its text) / assert it is the same", `{"action":"%s","selector":".row","value":"data-id"}`},
 	{"records", []string{"require_unique", "assert_unique"}, "selector", []string{"selector"}, "exactly one element matches", exSel},
@@ -97,6 +101,7 @@ var stepDocs = []stepDoc{
 	{"history", []string{"view_link", "assert_link_location"}, "selector (view_link only)", nil, "view_link: remember where the same-origin link selector goes; assert_link_location: the page is there", `{"action":"%s","selector":"a.next"}`},
 	{"history", []string{"mark_document", "assert_reloaded", "assert_same_document"}, "(none)", nil, "mark the loaded document / assert it was reloaded / is the same one", `{"action":"%s"}`},
 	{"history", []string{"open_tab"}, "name, value (+ identity)", []string{"name"}, "open value in a second tab called name; later steps take tab: name", `{"action":"%s","name":"b","value":"/orders"}`},
+	{"history", []string{"wheel", "scroll"}, "dx,dy / value=top|bottom|px (+ selector)", nil, "scroll", `{"action":"scroll","value":"bottom"}`},
 	{"history", []string{"remember_scroll", "assert_scroll"}, "(selector optional)", nil, "remember the scroll position / assert it is unchanged", `{"action":"%s","selector":".list"}`},
 }
 
@@ -161,9 +166,9 @@ func groupNames() []string {
 
 // stepsIntro is the top of every group listing: how to name an element, how long steps wait, {{unique}}.
 const stepsIntro = `Steps are objects like {"action":"fill","label":"Name","value":"Blue widget"}.
-Name an element with ONE of selector (CSS) | label (field label, aria-label, placeholder or name) | text (button, link or option text). There is no "target" key. A label or text that matches several elements fails the step: use selector.
-wait_* (text, selector, visible, hidden, fn, output) wait up to 4 s until true. assert_* (assert_no_text too) check once, now. goto, click, submit, press already wait for the page to settle.
-{{unique}} in value or text is one short random string per run: "value":"probe-{{unique}}@example.com" (repeatable create scenarios).
+Name an element with ONE of selector (CSS) | label (field label, aria-label, placeholder or name) | text (button, link or option text). There is no "target" key. A label or text that matches several elements fails the step: use selector, or "nth":2 for the 2nd match.
+wait_* wait up to 4 s until true. assert_* check once, now. goto, click, submit, press, fill, select, check wait for the page to settle.
+{{unique}} in value or text is one random string per run: "value":"probe-{{unique}}@example.com".
 `
 
 // StepsText is the reply of loupe_steps: a group of actions (default basic) or one action in detail.
@@ -317,6 +322,9 @@ func unknownKey(n int, key, action string) string {
 	return msg + "; keys: " + keysHint(action)
 }
 
+// nthSuffix is the Playwright way to say "the 2nd match" (`.row >> nth=1`); Loupe has the nth key instead.
+var nthSuffix = regexp.MustCompile(`\s*>>\s*nth=(\d+)`)
+
 // checkStep says what is wrong with one step before it is run ("" when nothing is).
 func checkStep(n int, st manifest.Step) string {
 	if st.Action == "" {
@@ -365,6 +373,17 @@ func checkStep(n int, st manifest.Step) string {
 				return fmt.Sprintf("step %d: %s needs request: {method, path}", n, st.Action)
 			}
 		}
+	}
+	for _, v := range []string{st.Selector, st.Label, st.Text} {
+		if m := nthSuffix.FindStringSubmatch(v); m != nil {
+			return fmt.Sprintf(`step %d: %q is not supported; use the "nth" key, which counts from 1: {"action":%q,"selector":"...","nth":2} takes the 2nd match`, n, strings.TrimSpace(m[0]), st.Action)
+		}
+	}
+	if st.Nth < 0 {
+		return fmt.Sprintf("step %d: nth counts from 1", n)
+	}
+	if st.Action == "read" && st.Value == "" && st.Selector == "" && st.Text == "" {
+		return fmt.Sprintf("step %d: read needs value (a JS expression), selector or text", n)
 	}
 	if st.Action == "type" && st.Value == "" {
 		return fmt.Sprintf("step %d: type needs value", n)

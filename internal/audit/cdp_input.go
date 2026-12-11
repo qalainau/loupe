@@ -20,6 +20,11 @@ func elementCenter(ctx context.Context, cl *cdp.Client, sel, label, text string)
 }
 
 func elementPoint(ctx context.Context, cl *cdp.Client, sel, label, text, position string) (point, error) {
+	return elementPointNth(ctx, cl, sel, label, text, position, 0)
+}
+
+// elementPointNth is elementPoint for the nth (1-based) match of the selector, label or text; 0 means the first.
+func elementPointNth(ctx context.Context, cl *cdp.Client, sel, label, text, position string, nth int) (point, error) {
 	expr := fmt.Sprintf(`(() => {
 		%s
 		const found = resolveEl(%s, %s, %s);
@@ -57,7 +62,7 @@ func elementPoint(ctx context.Context, cl *cdp.Client, sel, label, text, positio
 		if (hit) return JSON.stringify(hit);
 		if (%s === SUBMIT_TARGET && elText_(el)) why += '; try {"action":"click","text":"' + elText_(el) + '"}';
 		return JSON.stringify({err: why});
-	})()`, locateElementJS, jsStr(sel), jsStr(label), jsStr(text), jsStr(sel), jsStr(sel), jsStr(label), jsStr(label), jsStr(text), jsStr(text), jsStr(position), jsStr(sel))
+	})()`, locateJS(nth), jsStr(sel), jsStr(label), jsStr(text), jsStr(sel), jsStr(sel), jsStr(label), jsStr(label), jsStr(text), jsStr(text), jsStr(position), jsStr(sel))
 
 	raw, err := cl.Call(ctx, "Runtime.evaluate", map[string]any{
 		"expression":    expr,

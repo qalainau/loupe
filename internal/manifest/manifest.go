@@ -153,6 +153,7 @@ type Step struct {
 	ToSelector   string        `yaml:"to_selector,omitempty" json:"to_selector,omitempty"` // Target CSS selector for drag
 	Label        string        `yaml:"label,omitempty" json:"label,omitempty"`             // Form field label / aria-label / placeholder / name
 	Text         string        `yaml:"text,omitempty" json:"text,omitempty"`               // Button/link visible text
+	Nth          int           `yaml:"nth,omitempty" json:"nth,omitempty"`                 // 1-based: which of several matches of selector, label or text to use
 	Value        string        `yaml:"value,omitempty" json:"value,omitempty"`             // Input value, JS expr, expected text, URL substring, key combo, or scroll target
 	Name         string        `yaml:"name,omitempty" json:"name,omitempty"`               // Optional snapshot name for "snap"
 	DX           int           `yaml:"dx,omitempty" json:"dx,omitempty"`                   // Horizontal delta for drag/wheel

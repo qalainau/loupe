@@ -21,10 +21,14 @@
     }
     const nm = e.getAttribute('name');
     if (nm && !unstableID(nm)) { const s = '[name="' + esc(nm) + '"]'; if (unique(s)) return s; }
+    if (nm && !unstableID(nm) && (e.type === 'checkbox' || e.type === 'radio') && e.hasAttribute('value')) {
+      const s = '[name="' + esc(nm) + '"][value="' + esc(e.getAttribute('value')) + '"]';
+      if (unique(s)) return s;
+    }
     const wm = Array.from(e.attributes).find(a => a.name === 'wire:model' || a.name.startsWith('wire:model.'));
-    if (wm && wm.value) { const s = '[' + CSS.escape(wm.name) + '="' + esc(wm.value) + '"]'; if (unique(s)) return s; }
+    if (wm && wm.value && !unstableID(wm.value)) { const s = '[' + CSS.escape(wm.name) + '="' + esc(wm.value) + '"]'; if (unique(s)) return s; }
     const wc = e.getAttribute('wire:click');
-    if (wc) { const s = '[wire\\:click="' + esc(wc) + '"]'; if (unique(s)) return s; }
+    if (wc && !unstableID(wc)) { const s = '[wire\\:click="' + esc(wc) + '"]'; if (unique(s)) return s; }
     const al = e.getAttribute('aria-label');
     if (al) { const s = '[aria-label="' + esc(al) + '"]'; if (unique(s)) return s; }
     if (allowLabel && label) {
@@ -37,11 +41,12 @@
   // A button or combobox that opens a list of [role=option] items instead of being a <select>.
   const listboxTrigger = e => e.tagName !== 'INPUT' && e.tagName !== 'SELECT' && e.tagName !== 'TEXTAREA'
     && (e.getAttribute('aria-haspopup') === 'listbox' || e.getAttribute('role') === 'combobox');
-  // How many visible controls the step key label: <text> would find (the runner fails a step when it is more than one).
-  const labelCount = text => {
+  // The visible controls the step key label: <text> would find, in the order the runner sees them (it fails a step
+  // when it is more than one, unless the step says nth).
+  const labelMatches = text => {
     const needle = text.trim().toLowerCase();
-    if (!needle) return 0;
     const found = new Set();
+    if (!needle) return [];
     for (const lb of document.querySelectorAll('label')) {
       if ((lb.innerText || lb.textContent || '').replace(/\*/g, '').trim().toLowerCase() !== needle) continue;
       const id = lb.getAttribute('for');
@@ -51,7 +56,7 @@
     for (const el of document.querySelectorAll('input, select, textarea')) {
       if ([el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('name')].some(v => (v || '').trim().toLowerCase() === needle) && visible(el)) found.add(el);
     }
-    return found.size;
+    return Array.from(found);
   };
   const valueOf = e => {
     const tag = e.tagName;
@@ -81,7 +86,11 @@
   for (const e of controls) {
     const tag = e.tagName;
     const label = norm(e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : '') || norm(e.getAttribute('aria-label')) || norm(e.placeholder) || '';
-    const selector = selectorFor(e, label, tag !== 'DIV' && tag !== 'SPAN');
+    const sharing = label && tag !== 'DIV' && tag !== 'SPAN' ? labelMatches(label) : [];
+    const labelNth = sharing.indexOf(e) + 1;
+    let selector = selectorFor(e, label, tag !== 'DIV' && tag !== 'SPAN');
+    // Repeated rows give every control the same label and a random id: name it by label and place instead.
+    if ((!selector || selector.length > 120) && sharing.length > 1 && labelNth > 0 && !label.includes('"')) selector = 'label=' + label + ' nth=' + labelNth;
     if (!selector || selector.length > 120) {
       unstable++;
       const what = listboxTrigger(e) ? 'select (listbox)' : tag.toLowerCase() + (tag === 'INPUT' ? '[type=' + e.type + ']' : '');
@@ -107,7 +116,9 @@
       constraints,
       selector,
       value: valueOf(e),
-      label_not_unique: !!label && tag !== 'DIV' && tag !== 'SPAN' && labelCount(label) > 1,
+      label_not_unique: sharing.length > 1,
+      label_nth: sharing.length > 1 ? labelNth : 0,
+      label_count: sharing.length,
     });
   }
 

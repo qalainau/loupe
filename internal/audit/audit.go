@@ -28,6 +28,8 @@ type Options struct {
 	Peers            map[string]PersonaConfig          `json:"-"`
 	Fault            string                            `json:"-"`
 	StrictTargets    bool                              `json:"-"` // a label or text that matches several elements fails the step (the MCP default); otherwise it is a note
+	CaptureEnd       bool                              `json:"-"` // read the page once the steps are done into ShotResult.End (loupe_try)
+	CaptureInspect   bool                              `json:"-"` // inspect the page once the steps are done into ShotResult.Inspected (loupe_inspect with steps)
 	SkipIngest       bool                              `json:"-"`
 	UnsupportedPages map[string][]manifest.Unsupported `json:"unsupported_pages,omitempty"`
 	AutoInputs       bool                              `json:"auto_inputs,omitempty"`
@@ -189,6 +191,8 @@ type ShotResult struct {
 	NetworkIssues  []NetworkEntry `json:"network_issues,omitempty"`
 	ServerTiming   string         `json:"server_timing,omitempty"`
 	Steps          []StepResult   `json:"steps,omitempty"`
+	End            *EndState      `json:"-"`
+	Inspected      *PageInspect   `json:"-"`
 	Audit          DOMAudit       `json:"audit"`
 	DurationMs     int64          `json:"duration_ms"`
 	ImagePath      string         `json:"image_path"`
@@ -1813,6 +1817,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	// Execute optional interaction/assertion steps
 	var stepResults []StepResult
 	var stepFailures []string
+	var endState *EndState
+	var inspected *PageInspect
 	if len(spec.Steps) > 0 {
 		snapFn := func(snapName string) (string, error) {
 			p := filepath.Join(opts.OutDir, spec.Name+"-"+snapName+".png")
@@ -1826,6 +1832,12 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		spec.looks, spec.looksSteps = opts.looks, &looksStepRun{}
 		stepResults, stepFailures = runSteps(ctx, cl, opts.BaseURL, spec, inflightCount, netIntercept, opts.Filmstrip, snapFn)
 		_ = netIntercept.clear(ctx, cl)
+		if opts.CaptureEnd {
+			endState = captureEndState(ctx, cl)
+		}
+		if opts.CaptureInspect {
+			inspected = captureInspect(ctx, cl)
+		}
 	}
 
 	evalRes, err := callT(ctx, cl, "Runtime.evaluate", map[string]any{
@@ -1899,6 +1911,8 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 		NetworkIssues:  netIssues,
 		ServerTiming:   st,
 		Steps:          stepResults,
+		End:            endState,
+		Inspected:      inspected,
 		Audit:          audit,
 		DurationMs:     time.Since(started).Milliseconds(),
 		ImagePath:      imgPath,

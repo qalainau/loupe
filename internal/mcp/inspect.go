@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -24,6 +25,8 @@ type InspectArgs struct {
 	Route   string `json:"route"`
 	Section string `json:"section"` // "", "fields", "buttons" or "table"
 	Offset  int    `json:"offset"`
+	// Steps, when given, are run on the route first and the page is read where they leave it.
+	Steps json.RawMessage `json:"steps"`
 }
 
 // OverviewArgs are the arguments of loupe_overview.
@@ -45,6 +48,9 @@ func InspectText(ctx context.Context, a InspectArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if raw := strings.TrimSpace(string(a.Steps)); raw != "" && raw != "null" && raw != "[]" {
+		return inspectAfterSteps(ctx, t, a)
+	}
 	sess, err := audit.OpenSession(ctx, t.opts)
 	if err != nil {
 		return "", err
@@ -59,10 +65,45 @@ func InspectText(ctx context.Context, a InspectArgs) (string, error) {
 	return renderInspect(page, scenarioNames(t.cfg, sess, page.Requested), a.Section, a.Offset), nil
 }
 
+// inspectAfterSteps opens the route, runs the steps and reads the page where they stop (a wizard's second step, an
+// open filter, a row that was just added). A step that fails is reported instead.
+func inspectAfterSteps(ctx context.Context, t *target, a InspectArgs) (string, error) {
+	steps, err := validateScenario(a.Route, a.Steps)
+	if err != nil {
+		return "", err
+	}
+	rep, err := runOnce(ctx, t, a.Route, "inspect", steps, func(o *audit.Options) { o.CaptureInspect = true })
+	if err != nil {
+		return "", err
+	}
+	if len(rep.Shots) == 0 {
+		return describeTry(rep, "inspect", a.Route), nil
+	}
+	shot := rep.Shots[0]
+	if line, snap := firstFailure(shot); line != "" {
+		out := "steps did not get through, so nothing was inspected\n" + line
+		if snap != "" {
+			out += "\nscreenshot: " + snap
+		}
+		return out, nil
+	}
+	if shot.Inspected == nil {
+		return "", fmt.Errorf("could not read the page after the steps")
+	}
+	page := shot.Inspected
+	page.Requested = a.Route
+	page.AfterSteps = len(steps)
+	return renderInspect(page, nil, a.Section, a.Offset), nil
+}
+
 func fieldLine(f audit.InspectField) string {
 	label := dash(f.Label)
 	if f.LabelShared {
-		label += " (label is not unique)"
+		if f.LabelNth > 0 && f.LabelCount > 1 {
+			label += fmt.Sprintf(" (%d of %d; add \"nth\": %d)", f.LabelNth, f.LabelCount, f.LabelNth)
+		} else {
+			label += " (label is not unique)"
+		}
 	}
 	return strings.Join([]string{dash(f.Name), label, f.Type, yesNo(f.Required), dash(strings.Join(f.Constraints, ", ")), dash(f.Value), f.Selector}, " | ")
 }
@@ -112,7 +153,10 @@ func yesNo(b bool) string {
 func renderInspect(p *audit.PageInspect, scenarios []string, section string, offset int) string {
 	var head, tail strings.Builder
 	fmt.Fprintf(&head, "%s  %q\n", p.Requested, truncate(oneLine(p.Title), 60))
-	if p.Final != "" && trimSlash(pathOnly(p.Final)) != trimSlash(pathOnly(p.Requested)) {
+	switch {
+	case p.AfterSteps > 0:
+		fmt.Fprintf(&head, "state after %d steps, now on %s\n", p.AfterSteps, p.Final)
+	case p.Final != "" && trimSlash(pathOnly(p.Final)) != trimSlash(pathOnly(p.Requested)):
 		fmt.Fprintf(&head, "note: the page ended on %s (redirected; not signed in?)\n", p.Final)
 	}
 	if section == "" {
@@ -125,19 +169,22 @@ func renderInspect(p *audit.PageInspect, scenarios []string, section string, off
 			}
 			tail.WriteString("editable surfaces: " + strings.Join(parts, ", ") + "\n")
 		}
-		tail.WriteString("scenarios on this route: ")
-		if len(scenarios) == 0 {
-			tail.WriteString("none\n")
-		} else {
-			shown := scenarios
-			if len(shown) > 12 {
-				shown = shown[:12]
+		if p.AfterSteps == 0 {
+			tail.WriteString("scenarios on this route: ")
+			if len(scenarios) == 0 {
+				tail.WriteString("none\n")
+			} else {
+				shown := scenarios
+				if len(shown) > 12 {
+					shown = shown[:12]
+				}
+				tail.WriteString(strings.Join(shown, ", "))
+				if len(scenarios) > len(shown) {
+					fmt.Fprintf(&tail, " (+%d more)", len(scenarios)-len(shown))
+				}
+				tail.WriteString("\n")
 			}
-			tail.WriteString(strings.Join(shown, ", "))
-			if len(scenarios) > len(shown) {
-				fmt.Fprintf(&tail, " (+%d more)", len(scenarios)-len(shown))
-			}
-			tail.WriteString("\n")
+
 		}
 	}
 	if p.Unstable > 0 {
@@ -166,7 +213,7 @@ func renderInspect(p *audit.PageInspect, scenarios []string, section string, off
 	for i, b := range p.Buttons {
 		buttonRows[i] = buttonLine(b)
 	}
-	fieldsHead := fmt.Sprintf("fields (%d)  name | label | type | required | constraints | value | selector (label=X means the step key label: X)\n", len(p.Fields))
+	fieldsHead := fmt.Sprintf("fields (%d)  name | label | type | required | constraints | value | selector (label=X nth=N means the step keys label: X, nth: N)\n", len(p.Fields))
 	buttonsHead := fmt.Sprintf("buttons (%d)  label | kind | selector (text=X means the step key text: X)\n", len(p.Buttons))
 
 	var body strings.Builder

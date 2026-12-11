@@ -35,7 +35,9 @@ func newUniqueValue() string {
 // stepHasTarget says whether the step finds its element by selector, label or text.
 func stepHasTarget(st manifest.Step) bool {
 	switch st.Action {
-	case "click", "dblclick", "right_click", "submit", "fill", "select", "check", "uncheck", "assert_value", "assert_valid", "assert_invalid", "drag":
+	case "click", "dblclick", "right_click", "submit", "fill", "select", "check", "uncheck", "assert_value", "assert_valid", "assert_invalid", "drag", "assert_visible",
+		"assert_required", "assert_optional", "assert_checked", "assert_unchecked", "assert_enabled", "assert_disabled",
+		"assert_open", "assert_closed", "assert_expanded", "assert_collapsed", "assert_selected":
 		return true
 	case "type", "press", "wheel":
 		return st.Selector != "" || st.Label != "" || st.Text != ""
@@ -62,8 +64,8 @@ func checkStepTarget(ctx context.Context, cl *cdp.Client, st manifest.Step, stri
 			const first = elText_(r.cands[0]);
 			return JSON.stringify({ amb: 'submit matches ' + r.cands.length + ' buttons: ' + list + '; ' + (first ? 'try {"action":"click","text":"' + first + '"}' : 'use selector') });
 		}
-		return JSON.stringify({ amb: r.by + ' "' + (r.by === 'label' ? label : text) + '" matches ' + r.cands.length + (r.by === 'label' ? ' controls: ' : ' elements: ') + list + '; use selector' });
-	})()`, locateElementJS, jsStr(sel), jsStr(st.Label), jsStr(st.Text))
+		return JSON.stringify({ amb: r.by + ' "' + (r.by === 'label' ? label : text) + '" matches ' + r.cands.length + (r.by === 'label' ? ' controls: ' : ' elements: ') + list + '; use selector, or nth to pick one (1 to ' + r.cands.length + ')' });
+	})()`, locateJS(st.Nth), jsStr(sel), jsStr(st.Label), jsStr(st.Text))
 	var out struct {
 		Err string `json:"err"`
 		Amb string `json:"amb"`

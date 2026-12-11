@@ -15,7 +15,8 @@ func TestInspectShowsValuesTablesAndSharedLabels(t *testing.T) {
 		t.Fatal(text)
 	}
 	for _, want := range []string{
-		`Search (label is not unique) | search | no | - | - | #q`,
+		`Search (2 of 2; add "nth": 2) | search | no | - | - | #q`,
+		`Search (1 of 2; add "nth": 1) | text | no | - | - | [aria-label="Search"]`,
 		`Plan | select (listbox) | no | - | Basic | #plan`,
 		"table (2 rows on the page): Name | Qty",
 		"  row 1: Alpha | 3",

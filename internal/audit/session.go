@@ -26,6 +26,8 @@ type InspectField struct {
 	Selector    string   `json:"selector"`
 	Value       string   `json:"value"`            // the current value, cut at 40 characters ("" for a password)
 	LabelShared bool     `json:"label_not_unique"` // another visible control has the same label, so label: cannot name this one
+	LabelNth    int      `json:"label_nth"`        // this control's place among the visible controls with that label (1-based; 0 when unknown)
+	LabelCount  int      `json:"label_count"`      // how many visible controls have that label
 }
 
 // InspectTable is the first data table of a page: its headers and first rows.
@@ -67,6 +69,7 @@ type PageInspect struct {
 	Nav            []string         `json:"nav"`    // links inside navigation landmarks
 	Requested      string           `json:"-"`
 	Final          string           `json:"-"` // path the navigation ended on, when it differs from Requested
+	AfterSteps     int              `json:"-"` // set when the page was read after this many steps ran
 }
 
 // Session is a logged-in Chrome browser context that opens pages one by one for inspection.

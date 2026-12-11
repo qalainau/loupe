@@ -51,6 +51,22 @@ func daemonStatePath() string {
 	return filepath.Join(home, ".cache", "loupe", "chrome.json")
 }
 
+// ChromeLang is the UI language of the Chrome that Loupe starts, so the text of the browser's own validation messages
+// does not depend on the language of the machine that runs it.
+const ChromeLang = "en-US"
+
+// langArgs are the last arguments of a Chrome launch: the UI language and the one page to open. The browser's own texts
+// (validation messages, date pickers) follow the UI language, so it is set here and not left to the operating system; a
+// shot with a looks locale still sets its own locale on its tab. macOS Chrome ignores --lang and reads the system
+// language, so there it gets -AppleLanguages (whose value is a second word that Chrome then opens as its page).
+func langArgs() []string {
+	args := []string{"--lang=" + ChromeLang, "--accept-lang=" + ChromeLang}
+	if runtime.GOOS == "darwin" {
+		return append(args, "-AppleLanguages", "("+ChromeLang+")")
+	}
+	return append(args, "about:blank")
+}
+
 // ConnectOrLaunch reuses a running local Loupe Chrome instance when reuse=true,
 // or launches a new persistent/ephemeral headless Chrome instance.
 func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, error) {
@@ -94,8 +110,8 @@ func ConnectOrLaunch(ctx context.Context, bin string, reuse bool) (*Browser, err
 		"--disable-background-timer-throttling",
 		"--disable-renderer-backgrounding",
 		"--disable-backgrounding-occluded-windows",
-		"about:blank",
 	)
+	cmd.Args = append(cmd.Args, langArgs()...)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
@@ -305,8 +321,8 @@ func Launch(ctx context.Context, bin string) (*Browser, error) {
 		"--disable-background-timer-throttling",
 		"--disable-renderer-backgrounding",
 		"--disable-backgrounding-occluded-windows",
-		"about:blank",
 	)
+	cmd.Args = append(cmd.Args, langArgs()...)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
