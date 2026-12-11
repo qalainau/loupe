@@ -115,7 +115,7 @@ func TestLooksStepColorsAndValidation(t *testing.T) {
 			t.Fatalf("%+v should be refused", st)
 		}
 	}
-	p := &looksPlan{cfg: manifest.Looks{Contrast: &manifest.LooksContrast{Recolor: manifest.LooksRecolors{{Name: "amber", Vars: map[string]string{"--a": "#fff"}}}}}}
+	p := &looksPlan{scope: ".plugin", cfg: manifest.Looks{Contrast: &manifest.LooksContrast{Recolor: manifest.LooksRecolors{{Name: "amber", Vars: map[string]string{"--a": "#fff"}}}}}}
 	modes, _, err := p.stepModes(manifest.Step{Name: "x"})
 	if err != nil || strings.Join(modes, ",") != "as-is,dark,amber" {
 		t.Fatalf("%v %v", modes, err)
@@ -172,5 +172,21 @@ func TestSeveralRecolorPalettesEachRunTheirOwnPassThroughChrome(t *testing.T) {
 	}
 	if !variants["desktop-pale"] || !variants["desktop-ok"] {
 		t.Fatalf("%v", variants)
+	}
+}
+
+func TestRecolorNeedsAScope(t *testing.T) {
+	cfg := manifest.Looks{Contrast: &manifest.LooksContrast{Recolor: manifest.LooksRecolors{{Name: "amber", Vars: map[string]string{"--a": "#fff"}}}}}
+	whole := &looksPlan{scope: "body", cfg: cfg}
+	if !whole.recolorNeedsScope() || len(whole.recolorPalettes()) != 0 {
+		t.Fatal("without looks.scope the recolor passes must be skipped")
+	}
+	_, notes, err := finalizeLooks(whole, nil)
+	if err != nil || len(notes) == 0 || !strings.Contains(notes[0], "contrast.recolor was skipped") {
+		t.Fatalf("expected a note, got %v %v", notes, err)
+	}
+	scoped := &looksPlan{scope: ".plugin", cfg: cfg}
+	if scoped.recolorNeedsScope() || len(scoped.recolorPalettes()) != 1 {
+		t.Fatal("with looks.scope the recolor passes run")
 	}
 }
