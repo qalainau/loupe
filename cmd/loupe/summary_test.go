@@ -52,6 +52,15 @@ func TestCheckSummary(t *testing.T) {
 			{Spec: audit.ShotSpec{Name: "q"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
 		}, audit.Summary{Total: 2, Pass: 1, Fail: 1}),
 			contains: []string{"FAIL  p  probe drag cancel: Esc during a drag did not restore \"Call\": data-start 9 -> 10\n", "probe: 2 surfaces, 12 cells, 6 items, 3 checks (1 failed, 1 skipped)\n"}},
+		{name: "probe known", rep: base([]audit.ShotResult{
+			{Spec: audit.ShotSpec{Name: "p"}, Status: "PASS",
+				Probe: &audit.ProbeReport{Surfaces: 1, Cells: 2, Items: 3, Checks: []audit.ProbeCheck{{Status: "FAIL", Known: true}, {Status: "WARN", Known: true}, {Status: "FAIL", Known: true}, {Status: "PASS"}}}},
+		}, audit.Summary{Total: 1, Pass: 1}),
+			contains: []string{"probe: 1 surfaces, 2 cells, 3 items, 4 checks (0 failed, 3 known, 0 skipped)\n"}, absent: []string{"--update-looks-baseline"}},
+		{name: "probe new findings hint", rep: base([]audit.ShotResult{
+			{Spec: audit.ShotSpec{Name: "p"}, Status: "FAIL", Probe: &audit.ProbeReport{Surfaces: 1, Checks: []audit.ProbeCheck{{Status: "FAIL"}, {Status: "FAIL", Known: true}}}},
+		}, audit.Summary{Total: 1, Fail: 1}),
+			contains: []string{"(1 failed, 1 known, 0 skipped)\n", "to accept the new ones as known, rerun with --update-looks-baseline"}},
 		{name: "probe found nothing", rep: base([]audit.ShotResult{
 			{Spec: audit.ShotSpec{Name: "a"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},
 			{Spec: audit.ShotSpec{Name: "b"}, Status: "PASS", Probe: &audit.ProbeReport{Checks: []audit.ProbeCheck{}}},

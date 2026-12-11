@@ -328,6 +328,10 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 					case loadFired <- struct{}{}:
 					default:
 					}
+				case "Page.javascriptDialogOpening":
+					// An alert, confirm or prompt blocks the page (and every call to it) until someone answers. Nobody is
+					// watching, so cancel it: the probe's clicks and keys can open one.
+					_, _ = cl.Call(ctx, "Page.handleJavaScriptDialog", map[string]any{"accept": false})
 				case "Fetch.requestPaused":
 					netIntercept.handlePaused(ctx, cl, ev.Params)
 				case "Network.requestWillBeSent":
@@ -764,7 +768,7 @@ func evaluateAudit(spec ShotSpec, audit DOMAudit, cErrs, pExcs, hFails, stepFail
 		status = "FAIL"
 		issues = append(issues, fmt.Sprintf("%d unexpected HTTP >=400 response(s)", failures))
 	}
-	if audit.TextLength < 20 && !expectedDenial {
+	if audit.TextLength < 20 && audit.VisibleCanvas == 0 && audit.VisibleElements < 20 && !expectedDenial {
 		status = "FAIL"
 		issues = append(issues, "page appears empty (text_length < 20)")
 	}

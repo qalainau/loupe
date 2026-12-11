@@ -1,13 +1,50 @@
 // Page-side helpers of the edit probe. Installed once per document as window.__lp; every function takes and returns
 // plain data (the Go side calls them through Runtime.evaluate and reads JSON). Elements are kept in lp.* by index.
 if (!window.__lp) {
-  const lp = (window.__lp = { surfaces: [], items: [], itemSurface: [], menu: null, before: [], baseEditors: [], dialog: null, dialogsBefore: [], baseDialogs: [] });
+  const probeMaxSurfaces = 3;
+  const probeMaxItems = 8;
+  const lp = (window.__lp = { surfaces: [], nreal: 0, items: [], itemSurface: [], itemGroup: [], cands: [], pre: new Map(), found: null, grab: null, menu: null, before: [], baseEditors: [], dialog: null, dialogsBefore: [], baseDialogs: [] });
   const R = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
+  // The parent in the flattened tree: a shadow root's host stands in for the root.
+  const up = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+  // Whether b is a or lies inside a, across shadow boundaries.
+  const within = (b, a) => {
+    for (let n = b; n; n = n.parentNode || n.host) {
+      if (n === a) return true;
+    }
+    return false;
+  };
   const faded = (el) => {
-    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    for (let n = el; n && n.nodeType === 1; n = up(n)) {
       if (parseFloat(getComputedStyle(n).opacity) === 0) return true;
     }
     return false;
+  };
+  // The document and every open shadow root in it (nested ones too).
+  const collectRoots = () => {
+    const out = [document];
+    for (let i = 0; i < out.length && out.length < 300; i++) {
+      let seen = 0;
+      for (const el of out[i].querySelectorAll('*')) {
+        if (++seen > 30000) break;
+        if (el.shadowRoot) out.push(el.shadowRoot);
+      }
+    }
+    return out;
+  };
+  const queryAll = (sel) => {
+    const out = [];
+    for (const r of collectRoots()) out.push(...r.querySelectorAll(sel));
+    return out;
+  };
+  const deepFromPoint = (x, y) => {
+    let el = document.elementFromPoint(x, y);
+    while (el && el.shadowRoot && el.shadowRoot.elementFromPoint) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
   };
   const shown = (el) => {
     if (!el || !el.isConnected) return false;
@@ -31,21 +68,53 @@ if (!window.__lp) {
     return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
   };
 
+  const area = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width * r.height;
+  };
+  const cellSelector = 'td,[role=gridcell],[role=cell]';
+  const tableLike = (el) => {
+    const r = el.getBoundingClientRect();
+    if (!shown(el) || r.width < 200 || r.height < 80) return false;
+    const rows = Array.from(el.querySelectorAll('tr,[role=row]'));
+    if (rows.length < 3) return false;
+    let cols = 0;
+    for (const row of rows.slice(0, 6)) cols = Math.max(cols, row.querySelectorAll('td,th,[role=gridcell],[role=cell],[role=columnheader]').length);
+    return cols >= 2;
+  };
+
   lp.findSurfaces = () => {
     const found = [];
     const add = (el) => {
       if (!found.includes(el)) found.push(el);
     };
-    for (const c of document.querySelectorAll('canvas')) {
-      const r = c.getBoundingClientRect();
-      if (!shown(c) || r.width < 200 || r.height < 80) continue;
-      add(c.closest('[role=application],[role=grid],[role=treegrid]') || c);
+    const roots = collectRoots();
+    for (const root of roots) {
+      for (const c of root.querySelectorAll('canvas')) {
+        const r = c.getBoundingClientRect();
+        if (!shown(c) || r.width < 200 || r.height < 80) continue;
+        add(c.closest('[role=application],[role=grid],[role=treegrid]') || c);
+      }
+      for (const el of root.querySelectorAll('[role=grid],[role=treegrid],[role=application]')) {
+        if (shown(el)) add(el);
+      }
+      for (const el of root.querySelectorAll('table,[role=table]')) {
+        if (tableLike(el)) add(el);
+      }
     }
-    for (const el of document.querySelectorAll('[role=grid],[role=treegrid],[role=application]')) {
-      if (shown(el)) add(el);
+    // A custom element that draws on a canvas of its own (in its light or shadow tree).
+    let seen = 0;
+    for (const el of document.querySelectorAll('*')) {
+      if (++seen > 8000) break;
+      if (!el.tagName.includes('-') || !shown(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 200 || r.height < 80) continue;
+      if (el.querySelector('canvas') || (el.shadowRoot && el.shadowRoot.querySelector('canvas'))) add(el);
     }
-    const outer = found.filter((a) => !found.some((b) => b !== a && b.contains(a)));
-    lp.surfaces = outer.slice(0, 3);
+    const outer = found.filter((a) => !found.some((b) => b !== a && within(a, b)));
+    const top = outer.length > probeMaxSurfaces ? outer.slice().sort((a, b) => area(b) - area(a)).slice(0, probeMaxSurfaces) : outer;
+    lp.surfaces = outer.filter((el) => top.includes(el));
+    lp.nreal = lp.surfaces.length;
     return lp.surfaces.map((el, i) => ({ i, tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '' }));
   };
 
@@ -57,51 +126,153 @@ if (!window.__lp) {
     return { rect: R(s.getBoundingClientRect()), vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
   };
 
-  lp.activeEditable = () => {
-    const a = document.activeElement;
-    return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable === true);
-  };
-
   const dialogSelector = '[role=dialog],dialog[open]';
-  const editorSelector = 'input,textarea,[contenteditable=""],[contenteditable="true"]';
-  const editorSized = (e) => {
+  const editorSelector = 'input,textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const plainTypes = ['hidden', 'checkbox', 'radio', 'button', 'submit', 'image', 'reset', 'file', 'range', 'color'];
+  const onScreen = (r) => r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
+  // An edit field that shows now: it has a size, is on screen and is not faded out or parked away.
+  const liveEditor = (e) => {
+    if (e.tagName === 'INPUT' && plainTypes.includes(e.type)) return false;
+    // A field of a dialog or modal is a form that a click opened, not the editor of a cell.
+    if (e.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog')) return false;
     const r = e.getBoundingClientRect();
-    return r.width >= 20 && r.height >= 10 && shown(e);
+    return r.width >= 20 && r.height >= 10 && onScreen(r) && shown(e);
   };
+  const near = (r, x, y, slack) => x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack;
+  const editorValue = (e) => ('value' in e ? e.value : e.innerText);
   // Edit fields that are already visible before the probe touches anything (a filter box in a toolbar) are not editors the
   // probe opened, and are never reported as one.
   lp.snapshotEditors = () => {
-    lp.baseEditors = Array.from(document.querySelectorAll(editorSelector)).filter(editorSized);
+    lp.baseEditors = queryAll(editorSelector).filter(liveEditor);
     lp.baseDialogs = Array.from(document.querySelectorAll(dialogSelector)).filter(shown);
     return lp.baseEditors.length;
   };
 
   // The visible edit field over surface i (the one nearest to `near`, a {x,y,w,h} or null).
-  lp.editor = (i, near) => {
+  lp.editor = (i, nearTo) => {
     const s = lp.surfaces[i];
     if (!s || !s.isConnected) return null;
     const sr = s.getBoundingClientRect();
     let best = null;
     let bestD = Infinity;
-    for (const e of document.querySelectorAll(editorSelector)) {
-      if (lp.baseEditors.includes(e)) continue;
-      if (e.tagName === 'INPUT' && ['hidden', 'checkbox', 'radio', 'button', 'submit'].includes(e.type)) continue;
+    for (const e of queryAll(editorSelector)) {
+      if (lp.baseEditors.includes(e) || !liveEditor(e)) continue;
       const r = e.getBoundingClientRect();
-      if (r.width < 20 || r.height < 10 || !shown(e)) continue;
       if (r.right <= sr.left || r.left >= sr.right || r.bottom <= sr.top || r.top >= sr.bottom) continue;
-      const d = near ? Math.hypot(r.left - near.x, r.top - near.y) : 0;
+      const d = nearTo ? Math.hypot(r.left - nearTo.x, r.top - nearTo.y) : 0;
       if (d < bestD) {
         bestD = d;
-        best = { x: r.left, y: r.top, w: r.width, h: r.height, value: 'value' in e ? e.value : e.innerText };
+        best = { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(e) };
       }
     }
     return best;
   };
 
-  // Whether an edit field is under the point (a plain input that is always there).
-  lp.inputAt = (x, y) => {
-    const el = document.elementFromPoint(x, y);
-    return !!el && !!el.closest('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,[contenteditable=""],[contenteditable="true"]');
+  // What is under the point: 'field' (an edit field that is always there: a plain input in a grid), 'control' (a link or
+  // button that a click would activate) or ''.
+  lp.controlAt = (x, y) => {
+    const el = deepFromPoint(x, y);
+    if (!el || !el.closest) return '';
+    if (el.closest('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,select,[contenteditable=""],[contenteditable="true"]')) return 'field';
+    if (el.closest('a[href],button,input,summary,label,[role=button],[role=link],[role=checkbox],[role=switch],[role=menuitem]')) return 'control';
+    return '';
+  };
+
+  // Gesture discovery. gestureStart notes the edit fields that show at the point before a gesture; gestureFind then finds an
+  // edit field that was not there (or was elsewhere) and whose rectangle holds the point (8 px of slack).
+  lp.gestureStart = (x, y) => {
+    lp.pre = new Map();
+    lp.found = null;
+    for (const e of queryAll(editorSelector)) {
+      if (liveEditor(e)) lp.pre.set(e, near(e.getBoundingClientRect(), x, y, 8));
+    }
+    return lp.pre.size;
+  };
+  lp.gestureFind = (x, y) => {
+    let best = null;
+    let bestD = Infinity;
+    for (const e of queryAll(editorSelector)) {
+      if (!liveEditor(e) || lp.pre.get(e) === true) continue;
+      const r = e.getBoundingClientRect();
+      if (!near(r, x, y, 8)) continue;
+      const d = Math.hypot(r.left + r.width / 2 - x, r.top + r.height / 2 - y);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    lp.found = best;
+    if (!best) return null;
+    const r = best.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(best) };
+  };
+  // Whether the field gestureFind found is still there, at the point (Esc did not take it away: a plain input).
+  lp.foundStays = (x, y) => !!lp.found && lp.found.isConnected && liveEditor(lp.found) && near(lp.found.getBoundingClientRect(), x, y, 8);
+
+  // Selects everything in the focused edit field.
+  lp.selectAll = () => {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    if (a && typeof a.select === 'function' && a.tagName !== 'SELECT') {
+      a.select();
+      return true;
+    }
+    if (a && a.isContentEditable) {
+      const sel = getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    }
+    return false;
+  };
+
+  // The centres of up to 12 real cells of a DOM table (rows and columns spread, header cells last), or null when the surface
+  // has no DOM cells (a canvas, or a grid drawn with plain elements).
+  lp.cellPoints = (si) => {
+    const s = lp.surfaces[si];
+    if (!s || !s.isConnected) return null;
+    const v = visibleRect(s);
+    const all = Array.from(s.querySelectorAll('td,th,[role=gridcell],[role=cell],[role=columnheader],[role=rowheader]'));
+    if (!all.some((c) => c.matches(cellSelector))) return null;
+    const header = (c) => c.tagName === 'TH' || /header/.test(c.getAttribute('role') || '') || !!c.closest('thead');
+    const usable = [];
+    for (const c of all) {
+      if (!shown(c)) continue;
+      const r = c.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) continue;
+      let pt = null;
+      for (const dx of [r.width / 2, 6]) {
+        const x = r.left + dx;
+        const y = r.top + r.height / 2;
+        if (x < v.left || x > v.right || y < v.top || y > v.bottom || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+        const hit = deepFromPoint(x, y);
+        if (!hit || !within(hit, c) || lp.controlAt(x, y)) continue;
+        pt = { x, y };
+        break;
+      }
+      if (pt) usable.push({ c, pt, head: header(c), row: c.closest('tr,[role=row]') || c.parentElement });
+    }
+    const pick = (list, max) => {
+      const rows = [];
+      for (const u of list) {
+        let g = rows.find((r) => r.row === u.row);
+        if (!g) rows.push((g = { row: u.row, cells: [] }));
+        g.cells.push(u);
+      }
+      const out = [];
+      const n = Math.min(max, list.length);
+      for (let i = 0; out.length < n && i < n * 3; i++) {
+        const g = rows[Math.floor((i * rows.length) / n) % rows.length];
+        const u = g.cells[(i * 2 + 1) % g.cells.length];
+        if (!out.includes(u)) out.push(u);
+      }
+      return out;
+    };
+    const body = pick(usable.filter((u) => !u.head), 12);
+    const out = body.concat(pick(usable.filter((u) => u.head), 12 - body.length));
+    return out.map((u) => u.pt);
   };
 
   // Any visible edit field anywhere (used for the final "nothing is left open" check).
@@ -122,10 +293,11 @@ if (!window.__lp) {
     const sArea = sr.width * sr.height;
     const out = [];
     const take = (el) => {
-      if (out.length >= 6 || lp.items.includes(el) || out.some((o) => lp.items[o.k].contains(el) || el.contains(lp.items[o.k]))) return;
+      if (out.length >= 6 || lp.items.length >= probeMaxItems || lp.items.includes(el) || out.some((o) => lp.items[o.k].contains(el) || el.contains(lp.items[o.k]))) return;
       const k = lp.items.length;
       lp.items.push(el);
       lp.itemSurface.push(si);
+      lp.itemGroup.push(null);
       out.push({ k, si, label: label(el) });
     };
     const sized = (r) => r.width >= 20 && r.height >= 10;
@@ -288,9 +460,21 @@ if (!window.__lp) {
     return best;
   };
 
-  // The state of the layer an item lives in: every sibling with its data-*, aria-*, a few style properties and its text.
+  // The state of the layer an item lives in: every sibling with its data-*, aria-*, a few style properties and its text. An item
+  // of a DOM group is described by the whole group: document order, text and place (relative to the group's common ancestor,
+  // in steps of 2 px).
   lp.signature = (k) => {
     const el = lp.items[k];
+    const g = lp.itemGroup[k];
+    if (g) {
+      if (!g.anc.isConnected) return null;
+      const base = g.anc.getBoundingClientRect();
+      const q = (n) => String(Math.round(n / 2) * 2);
+      return lp.members(g).map((m) => {
+        const r = m.getBoundingClientRect();
+        return { label: label(m), attrs: { text: clean(m.textContent, 200), x: q(r.left - base.left), y: q(r.top - base.top), w: q(r.width), h: q(r.height) } };
+      });
+    }
     if (!el || !el.isConnected || !el.parentElement) return null;
     const out = [];
     for (const c of Array.from(el.parentElement.children).slice(0, 200)) {
@@ -305,6 +489,200 @@ if (!window.__lp) {
       }
       attrs.text = clean(c.textContent, 200);
       out.push({ label: label(c), attrs });
+    }
+    return out;
+  };
+
+  // ---- DOM items: things a page lets you grab (cards, bars, events, rows of a reorderable list) ----------------------------
+  const classKey = (e) => {
+    const cls = typeof e.className === 'string' ? e.className : (e.className && e.className.baseVal) || '';
+    const first = cls.trim().split(/\s+/)[0] || '';
+    return first ? e.tagName.toLowerCase() + '.' + first : e.tagName.toLowerCase() + '|' + (e.getAttribute('role') || '');
+  };
+  const grabSized = (r) => r.width >= 20 && r.width <= 800 && r.height >= 14 && r.height <= 400;
+  const notTarget = new Set(['INPUT', 'BUTTON', 'A', 'SELECT', 'TEXTAREA', 'OPTION', 'SVG', 'HTML', 'BODY', 'CANVAS', 'SCRIPT', 'STYLE', 'TR', 'TD', 'TH', 'TBODY', 'THEAD', 'TABLE']);
+  // The members of a group right now, in document order.
+  lp.members = (g) => {
+    const out = [];
+    for (const e of g.anc.querySelectorAll('*')) {
+      if (e.tagName.toLowerCase() === g.tag && classKey(e) === g.key && shown(e)) out.push(e);
+      if (out.length >= 200) break;
+    }
+    return out;
+  };
+
+  // Finds groups of elements that may be grabbed: [draggable=true], elements whose cursor is grab or move, and blocks that
+  // repeat (3 or more of the same class among siblings and cousins). Returns the candidates, to be tested with a real press.
+  lp.findGrabbables = () => {
+    const eligible = [];
+    let seen = 0;
+    for (const el of document.querySelectorAll('body *')) {
+      if (++seen > 8000) break;
+      if (notTarget.has(el.tagName.toUpperCase())) continue;
+      const r = el.getBoundingClientRect();
+      if (!grabSized(r) || !shown(el) || !clean(el.textContent, 2)) continue;
+      eligible.push(el);
+    }
+    const cursorOf = (e) => getComputedStyle(e).cursor;
+    const special = new Set();
+    for (const el of eligible) {
+      // cursor is inherited: only an element whose cursor differs from its parent's is marked by it.
+      const c = cursorOf(el);
+      const own = grabbing.includes(c) && (!el.parentElement || cursorOf(el.parentElement) !== c);
+      if (el.getAttribute('draggable') === 'true' || own) special.add(el);
+    }
+    const groups = [];
+    const taken = new Set();
+    for (let level = 1; level <= 3; level++) {
+      const byAnc = new Map();
+      for (const el of eligible) {
+        let anc = el;
+        for (let i = 0; i < level && anc; i++) anc = anc.parentElement;
+        if (!anc || anc === document.documentElement) continue;
+        if (!byAnc.has(anc)) byAnc.set(anc, new Map());
+        const m = byAnc.get(anc);
+        const key = classKey(el);
+        if (!m.has(key)) m.set(key, []);
+        m.get(key).push(el);
+      }
+      for (const [anc, m] of byAnc) {
+        for (const [key, list] of m) {
+          const fresh = list.filter((e) => !taken.has(e));
+          const marked = fresh.some((e) => special.has(e));
+          if (fresh.length < (marked ? 1 : 3)) continue;
+          fresh.forEach((e) => taken.add(e));
+          groups.push({ anc, key, tag: fresh[0].tagName.toLowerCase(), level, special: marked, first: fresh[0], n: fresh.length });
+        }
+      }
+    }
+    // Elements that carry a mark but sit in a group of their own are covered above (level 1, one is enough); order: marked
+    // groups first, then the bigger blocks.
+    groups.sort((a, b) => (b.special ? 1 : 0) - (a.special ? 1 : 0) || area(b.first) - area(a.first));
+    const out = [];
+    lp.cands = [];
+    for (const g of groups) {
+      if (out.length >= 12) break;
+      if (lp.items.some((it) => it.contains(g.first) || g.first.contains(it))) continue;
+      if (out.some((o) => lp.cands[o.g].first.contains(g.first) || g.first.contains(lp.cands[o.g].first))) continue;
+      const idx = lp.cands.length;
+      lp.cands.push(g);
+      out.push({ g: idx, label: label(g.first), n: g.n });
+    }
+    return out;
+  };
+
+  // Brings the group's first element to the middle of the screen; returns where to press (null when something there would
+  // act on a press: a link, a button) and the area around it (60 px more on every side) for the pixel comparison.
+  lp.grabPoint = (g) => {
+    const c = lp.cands[g];
+    const el = c && c.first;
+    if (!el || !el.isConnected) return null;
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    if (!onScreen(r)) return null;
+    const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1);
+    const y = Math.min(Math.max(r.top + r.height / 2, 1), innerHeight - 1);
+    const hit = deepFromPoint(x, y);
+    if (!hit || !within(hit, el) || (hit.closest && hit.closest('a[href],button,input,select,textarea,summary,label,[role=button],[role=link]'))) return null;
+    return { x, y, area: R({ left: r.left - 60, top: r.top - 60, width: r.width + 120, height: r.height + 120 }), vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
+  };
+  const attrState = (el) => {
+    const out = [];
+    for (let n = el; n && n.nodeType === 1 && n !== document.body; n = n.parentElement) {
+      out.push((n.getAttribute('class') || '') + '|' + (n.getAttribute('style') || ''));
+    }
+    return out.join('\n');
+  };
+  lp.grabBefore = (g) => {
+    const el = lp.cands[g].first;
+    const r = el.getBoundingClientRect();
+    const members = lp.members(lp.cands[g]).slice(0, 40);
+    lp.grab = {
+      el,
+      attrs: attrState(el),
+      all: new Set(document.body.querySelectorAll('*')),
+      area: { left: r.left - 60, top: r.top - 60, right: r.right + 60, bottom: r.bottom + 60 },
+      members,
+      rects: members.map((m) => m.getBoundingClientRect()),
+    };
+    getSelection().removeAllRanges();
+    return true;
+  };
+  // What a press and a short move did: the element or an ancestor changed its class or style, a new element showed up
+  // around it (a ghost), or text got selected (which changes pixels without the page grabbing anything).
+  lp.grabAfter = () => {
+    const b = lp.grab;
+    if (!b || !b.el.isConnected) return { attrs: false, ghost: false, selected: false };
+    let ghost = false;
+    let n = 0;
+    for (const e of document.body.querySelectorAll('*')) {
+      if (b.all.has(e)) continue;
+      if (++n > 400) break;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.right > b.area.left && r.left < b.area.right && r.bottom > b.area.top && r.top < b.area.bottom && shown(e)) {
+        ghost = true;
+        break;
+      }
+    }
+    const selected = getSelection().toString().length > 0;
+    // A press that pans or scrolls what the group lies on moves every member by the same step; a grabbed item moves alone.
+    let pan = false;
+    if (b.members.length >= 2) {
+      const d = b.members.map((m, i) => {
+        const r = m.getBoundingClientRect();
+        return [r.left - b.rects[i].left, r.top - b.rects[i].top];
+      });
+      const moved = d.filter((v) => Math.abs(v[0]) >= 3 || Math.abs(v[1]) >= 3);
+      pan = moved.length >= b.members.length * 0.8 && moved.every((v) => Math.abs(v[0] - moved[0][0]) <= 2 && Math.abs(v[1] - moved[0][1]) <= 2);
+    }
+    return { attrs: attrState(b.el) !== b.attrs, ghost, selected, pan };
+  };
+  // Where to drag a DOM item to: past the middle of its neighbour in the group, so that a drop there changes the order. null
+  // for an item that is not part of a DOM group (it is dragged by a fixed step).
+  lp.dragVector = (k) => {
+    const g = lp.itemGroup[k];
+    const el = lp.items[k];
+    if (!g || !el || !el.isConnected) return null;
+    const mem = lp.members(g);
+    const i = mem.indexOf(el);
+    const other = mem[i + 1] || mem[i - 1];
+    if (i < 0 || !other) return null;
+    const a = el.getBoundingClientRect();
+    const b = other.getBoundingClientRect();
+    let dx = (b.left + b.width / 2 - (a.left + a.width / 2)) * 1.2;
+    let dy = (b.top + b.height / 2 - (a.top + a.height / 2)) * 1.2;
+    const len = Math.hypot(dx, dy);
+    if (len < 24) {
+      dx = dx || 24;
+      dy = dy || 24;
+    }
+    // Stay on screen.
+    const c = { x: a.left + a.width / 2, y: a.top + a.height / 2 };
+    dx = Math.max(-c.x + 2, Math.min(innerWidth - 2 - c.x, dx));
+    dy = Math.max(-c.y + 2, Math.min(innerHeight - 2 - c.y, dy));
+    return { dx, dy };
+  };
+  // Turns a group that was grabbed into items (up to 3 of its members, 8 on the page) living in the group's ancestor.
+  lp.acceptGroup = (g) => {
+    const c = lp.cands[g];
+    let si = lp.surfaces.indexOf(c.anc);
+    if (si < 0) {
+      lp.surfaces.push(c.anc);
+      si = lp.surfaces.length - 1;
+    }
+    const mem = lp.members(c);
+    const picks = [];
+    for (const i of [0, Math.floor(mem.length / 2), mem.length - 1]) {
+      if (mem[i] && !picks.includes(mem[i])) picks.push(mem[i]);
+    }
+    const out = [];
+    for (const el of picks) {
+      if (lp.items.length >= probeMaxItems) break;
+      const k = lp.items.length;
+      lp.items.push(el);
+      lp.itemSurface.push(si);
+      lp.itemGroup.push(c);
+      out.push({ k, si, label: label(el) });
     }
     return out;
   };
@@ -340,7 +718,9 @@ if (!window.__lp) {
     return lp.dialogsBefore.length;
   };
   lp.findDialog = () => {
-    lp.dialog = Array.from(document.querySelectorAll(dialogSelector)).find((e) => shown(e) && !lp.dialogsBefore.includes(e)) || null;
+    // A dialog that a part draws again (a new element with the text of one that was showing) is not a new dialog.
+    const sameText = (e) => lp.dialogsBefore.some((b) => clean(b.textContent, 200) === clean(e.textContent, 200));
+    lp.dialog = Array.from(document.querySelectorAll(dialogSelector)).find((e) => shown(e) && !lp.dialogsBefore.includes(e) && !sameText(e)) || null;
     return lp.dialog ? describe(lp.dialog) : null;
   };
   lp.leftoverDialog = () => {

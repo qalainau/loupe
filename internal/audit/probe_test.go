@@ -2,9 +2,11 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -34,12 +36,22 @@ func probeServer(t *testing.T) *httptest.Server {
 
 func runProbePage(t *testing.T, srv *httptest.Server, query string, commit bool) ShotResult {
 	t.Helper()
+	return runProbePageWith(t, srv, query, commit, nil)
+}
+
+// runProbePageWith is runProbePage with a say in the options (a baseline file, for one).
+func runProbePageWith(t *testing.T, srv *httptest.Server, query string, commit bool, mod func(*Options)) ShotResult {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
-	rep, err := Run(ctx, Options{
+	opts := Options{
 		BaseURL: srv.URL, Routes: []string{"/" + query}, OutDir: t.TempDir(), SkipIngest: true,
 		Probe: true, ProbeCommit: commit, ProbeBudgetSec: 120, Concurrency: 1, TimeoutSec: 110, TimeoutExplicit: true,
-	})
+	}
+	if mod != nil {
+		mod(&opts)
+	}
+	rep, err := Run(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,5 +235,177 @@ func TestProbeIgnoresAGridOfPlainInputs(t *testing.T) {
 	}
 	if got := failedProbeChecks(shot); len(got) != 0 || shot.Status != "PASS" {
 		t.Fatalf("a form table must not fail: %s %v %v", shot.Status, got, shot.Issues)
+	}
+}
+
+// The DOM pages of the fixture: a table that opens an editor on a double click, one whose cells keep their editor in a shadow
+// root and open it on a click, and one whose cells take focus (a div with tabindex) and open on F2 or Enter. Each must be
+// found, passed when it behaves, and failed when Esc keeps what was typed.
+func TestProbeFindsDOMEditorsByTheGestureThatOpensThem(t *testing.T) {
+	chromeOrSkip(t)
+	srv := probeServer(t)
+	defer srv.Close()
+	t.Run("each", func(t *testing.T) {
+		for _, tc := range []struct{ only, gesture string }{{"dbl", "dblclick"}, {"shadow", "click"}, {"div", "f2"}} {
+			t.Run(tc.only, func(t *testing.T) {
+				t.Parallel()
+				shot := runProbePage(t, srv, "?only="+tc.only, true)
+				p := shot.Probe
+				if p == nil || p.Surfaces != 1 || p.Cells == 0 {
+					t.Fatalf("discovery: %+v", p)
+				}
+				if got := failedProbeChecks(shot); len(got) != 0 || shot.Status != "PASS" {
+					t.Fatalf("a well-behaved editor must not fail: %s %v %v", shot.Status, got, shot.Issues)
+				}
+				passed := map[string]bool{}
+				for _, c := range p.Checks {
+					if c.Status == "PASS" {
+						passed[c.Check] = true
+					}
+				}
+				for _, name := range []string{"cancel typing", "ime confirm", "commit and undo"} {
+					if !passed[name] {
+						t.Errorf("no passing %q check: %+v", name, p.Checks)
+					}
+				}
+				bad := runProbePage(t, srv, "?only="+tc.only+"&bug=esc-keeps", false)
+				if got := failedProbeChecks(bad); strings.Join(got, ",") != "cancel typing,ime confirm" {
+					t.Fatalf("Esc that keeps the text must fail: %v %+v", got, bad.Probe.Checks)
+				}
+			})
+		}
+	})
+}
+
+// A page that moves cards with the mouse has no surface but has items; Esc must put the dragged card back.
+func TestProbeFindsDOMItemsAndChecksTheirDrag(t *testing.T) {
+	chromeOrSkip(t)
+	srv := probeServer(t)
+	defer srv.Close()
+	shot := runProbePage(t, srv, "?only=cards", false)
+	p := shot.Probe
+	if p == nil || p.Items == 0 {
+		t.Fatalf("no cards found: %+v", p)
+	}
+	var passed bool
+	for _, c := range p.Checks {
+		passed = passed || c.Check == "drag cancel" && c.Status == "PASS"
+	}
+	if !passed || shot.Status != "PASS" {
+		t.Fatalf("a drag that Esc cancels must pass: %s %v %+v", shot.Status, shot.Issues, p.Checks)
+	}
+	bad := runProbePage(t, srv, "?only=cards&bug=dom-drag-commits", false)
+	if got := failedProbeChecks(bad); strings.Join(got, ",") != "drag cancel" || bad.Status != "FAIL" {
+		t.Fatalf("a card that Esc does not put back must fail: %v %s %+v", got, bad.Status, bad.Probe.Checks)
+	}
+}
+
+// What is recorded in the baseline is known: it does not fail the shot, and the report says so.
+func TestProbeBaselineKnowsRecordedFindings(t *testing.T) {
+	chromeOrSkip(t)
+	srv := probeServer(t)
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "looks-known.json")
+	off := false
+	with := func(update bool) func(*Options) {
+		return func(o *Options) {
+			o.Looks = &manifest.Looks{Baseline: file}
+			o.LooksOverride = &off
+			o.UpdateLooksBaseline = update
+		}
+	}
+	for _, query := range []string{"?only=cards&bug=dom-drag-commits", "?only=dbl&bug=esc-keeps"} {
+		raw, _ := os.ReadFile(file)
+		first := runProbePageWith(t, srv, query, false, with(false))
+		if first.Status != "FAIL" {
+			t.Fatalf("without a baseline a finding fails: %s %v (%s)", first.Status, first.Issues, raw)
+		}
+		runProbePageWith(t, srv, query, false, with(true))
+		var counts map[string]int
+		raw, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(raw, &counts) != nil || len(counts) == 0 {
+			t.Fatalf("baseline not written: %v %s", err, raw)
+		}
+		again := runProbePageWith(t, srv, query, false, with(false))
+		if again.Status != "PASS" || len(again.Issues) != 0 {
+			t.Fatalf("recorded findings are known: %s %v", again.Status, again.Issues)
+		}
+		known := 0
+		for _, c := range again.Probe.Checks {
+			if c.Known {
+				known++
+				if c.Key == "" || !strings.HasPrefix(c.Key, "probe|/|") {
+					t.Errorf("a known check carries its key: %+v", c)
+				}
+			}
+		}
+		if known == 0 {
+			t.Fatalf("no check is known: %+v", again.Probe.Checks)
+		}
+	}
+}
+
+func TestProbeKeyLeavesOutQuotedTextAndDigits(t *testing.T) {
+	c := ProbeCheck{Target: `cell 3 "Apple"`, Check: "cancel typing", Status: "FAIL", Detail: `Esc kept the typed text: "Apple" -> "Applez7"`}
+	if got, want := probeKey("/sheet", c), `probe|/sheet|cancel typing|cell|Esc kept the typed text: "" -> ""`; got != want {
+		t.Fatalf("%q != %q", got, want)
+	}
+	d := ProbeCheck{Target: `item "Call"`, Check: "drag cancel", Status: "FAIL", Detail: `Esc during a drag did not restore "Call": data-start 2026-12-11T16:00 -> 2026-12-11T17:00 (+2 more)`}
+	if got, want := probeKey("/", d), `probe|/|drag cancel|item|Esc during a drag did not restore "": data-start --T: -> --T: (+ more)`; got != want {
+		t.Fatalf("%q != %q", got, want)
+	}
+	e := ProbeCheck{Target: "page", Check: "script exception", Status: "FAIL", Detail: "script exception during discovery: TypeError: x is 5"}
+	if got := probeKey("/", e); got != "probe|/|script exception|page|script exception during discovery" {
+		t.Fatal(got)
+	}
+}
+
+// Findings up to the recorded count are known; the ones above it fail.
+func TestFinalizeProbeFailsOnlyAboveTheRecordedCount(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "known.json")
+	check := ProbeCheck{Target: `item "A"`, Check: "drag cancel", Status: "FAIL", Detail: `Esc during a drag did not restore "A": left 1 -> 2`}
+	key := probeKey("/board", check)
+	seed, _ := json.Marshal(map[string]int{key: 1, "contrast|/board|en|1440|x": 3})
+	if err := os.WriteFile(file, seed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(name string) ShotResult {
+		return ShotResult{Spec: ShotSpec{Name: name, URL: "http://x.test/board"}, Status: "PASS", Probe: &ProbeReport{Checks: []ProbeCheck{check, check}}}
+	}
+	shots := []ShotResult{mk("a")}
+	opts := Options{Looks: &manifest.Looks{Baseline: file}}
+	if _, err := finalizeProbe(opts, shots); err != nil {
+		t.Fatal(err)
+	}
+	cs := shots[0].Probe.Checks
+	if !cs[0].Known || cs[1].Known || cs[0].Key != key {
+		t.Fatalf("one of two is known: %+v", cs)
+	}
+	if shots[0].Status != "FAIL" || len(shots[0].Issues) != 1 || !strings.HasPrefix(shots[0].Issues[0], "probe drag cancel:") {
+		t.Fatalf("the finding above the count fails: %s %v", shots[0].Status, shots[0].Issues)
+	}
+	// A run that finds fewer than the baseline lowers it (and leaves the other keys alone); --keep-looks-baseline does not.
+	clean := []ShotResult{{Spec: ShotSpec{Name: "a", URL: "http://x.test/board"}, Status: "PASS", Probe: &ProbeReport{Checks: []ProbeCheck{}}}}
+	opts.KeepLooksBaseline = true
+	if _, err := finalizeProbe(opts, clean); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]int {
+		var m map[string]int
+		raw, _ := os.ReadFile(file)
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("%v: %s", err, raw)
+		}
+		return m
+	}
+	if read()[key] != 1 {
+		t.Fatalf("kept: %v", read())
+	}
+	opts.KeepLooksBaseline = false
+	notes, err := finalizeProbe(opts, clean)
+	got := read()
+	if _, still := got[key]; err != nil || still || got["contrast|/board|en|1440|x"] != 3 || len(notes) != 1 || !strings.Contains(notes[0], "lowered 1") {
+		t.Fatalf("lowered: %v %v %v", err, notes, got)
 	}
 }

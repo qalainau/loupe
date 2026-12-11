@@ -24,6 +24,16 @@
   #formwrap [role=row] { display: block; margin: 0 0 4px; }
   #formwrap input { width: 240px; height: 28px; box-sizing: border-box; font: 14px sans-serif; }
   #blank { height: 120px; }
+  .dt { border-collapse: collapse; width: 480px; }
+  .dt td, .dt th { border: 1px solid #bbb; height: 36px; padding: 0 8px; text-align: left; font-size: 14px; }
+  .dt input { width: 100%; height: 30px; box-sizing: border-box; font: 14px sans-serif; }
+  .cellbox { height: 100%; min-height: 28px; line-height: 28px; outline-offset: -2px; }
+  x-cell { display: block; }
+  .board { display: flex; gap: 8px; }
+  .col { width: 140px; min-height: 160px; padding: 8px; background: #f2f2f2; position: relative; }
+  .card { height: 36px; line-height: 36px; margin: 0 0 8px; padding: 0 10px; background: #fff; border: 1px solid #99a; box-sizing: border-box;
+          user-select: none; font-size: 14px; }
+  .card.dragging { position: relative; z-index: 5; opacity: .85; }
   #menu button { display: block; width: 100%; text-align: left; padding: 6px 10px; border: 0; background: none; font: 14px sans-serif; }
 </style>
 </head>
@@ -31,21 +41,32 @@
 <h1>Edit probe fixture: a canvas sheet and a canvas schedule</h1>
 <p>Click a cell and type, or press F2, to edit it. Enter commits, Esc cancels, Tab moves right, Delete clears, Ctrl/Cmd+Z undoes. Drag a booking to move it; Esc cancels the drag. Right-click opens a menu.</p>
 
-<div class="wrap" id="gridwrap">
+<div class="wrap" id="gridwrap" data-sec="sheet">
   <canvas id="grid" width="640" height="200" tabindex="0" aria-label="Sheet"></canvas>
   <textarea id="ed" aria-label="Cell editor"></textarea>
   <input id="filter" aria-label="Filter" placeholder="Filter" style="position: absolute; right: 6px; top: 6px; width: 110px; height: 24px; box-sizing: border-box">
 </div>
 
-<div class="wrap" id="tlwrap" style="width: 720px">
+<div class="wrap" id="tlwrap" data-sec="sheet" style="width: 720px">
   <canvas id="tl" width="720" height="120" tabindex="0" aria-label="Schedule"></canvas>
   <ul class="layer" role="list" id="layer"></ul>
 </div>
 
-<div class="wrap" id="formwrap" role="grid" aria-label="Form table">
+<div class="wrap" id="formwrap" data-sec="form" role="grid" aria-label="Form table">
   <div role="row"><input aria-label="Name 1" value="Desk"></div>
   <div role="row"><input aria-label="Name 2" value="Chair"></div>
   <div role="row"><input aria-label="Name 3" value="Lamp"></div>
+</div>
+
+<!-- Plain DOM editors and items, each on a page of its own (?only=dbl|shadow|div|cards). -->
+<div class="wrap" data-sec="dbl"><table id="dbl" class="dt"></table></div>
+<div class="wrap" data-sec="shadow"><table id="shadow" class="dt"></table></div>
+<div class="wrap" data-sec="div"><table id="divt" class="dt"></table></div>
+<div class="wrap" data-sec="cards" style="width: 480px">
+  <div class="board">
+    <div class="col" id="colA"><div class="card">Card A1</div><div class="card">Card A2</div><div class="card">Card A3</div></div>
+    <div class="col" id="colB"><div class="card">Card B1</div><div class="card">Card B2</div></div>
+  </div>
 </div>
 
 <div id="blank"></div>
@@ -68,9 +89,11 @@
   // changes when the mouse is released.
   const live = params.get('drag') === 'live';
   const CW = 160, CH = 40;
-  // ?only=form leaves only the table of plain inputs (always visible, Esc does not restore them).
-  if (params.get('only') === 'form') {
-    for (const id of ['gridwrap', 'tlwrap']) document.getElementById(id).remove();
+  // ?only=<section> leaves one section (sheet, form, dbl, shadow, div, cards); without it the page has the sheet, the
+  // schedule and the table of plain inputs (always visible, Esc does not restore them).
+  const keep = params.get('only') ? [params.get('only')] : ['sheet', 'form'];
+  for (const el of document.querySelectorAll('[data-sec]')) {
+    if (!keep.includes(el.dataset.sec)) el.remove();
   }
 
   // ---- sheet ---------------------------------------------------------------------------------------------------
@@ -347,9 +370,9 @@
       return;
     }
     if (e.key === 'F2' && document.activeElement === ed) { e.preventDefault(); startEdit(); return; }
-    if (editing && (bug === 'ime-enter-commits' ? e.key === 'Enter' || e.keyCode === 229 || e.keyCode === 13 : e.key === 'Enter')) {
-      // The Enter that confirms an IME conversion arrives as a keydown while composing; it is not the cell's Enter.
-      if (bug !== 'ime-enter-commits' && (e.isComposing || e.keyCode === 229)) return;
+    // The Enter that confirms an IME conversion arrives as a keydown with keyCode 229 while composing; it is not the cell's
+    // Enter. A part that tests keyCode 13 never sees it; one that tests only the key name (the bug) commits on it.
+    if (editing && (bug === 'ime-enter-commits' ? e.key === 'Enter' : e.keyCode === 13)) {
       e.preventDefault();
       commit();
       return;
@@ -386,6 +409,157 @@
 
   drawGrid();
   render();
+})();
+</script>
+<script>
+// DOM tables whose editor is created on demand, and cards that follow the mouse.
+(() => {
+  const params = new URLSearchParams(location.search);
+  const bug = params.get('bug') || '';
+  const undo = [];
+  const all = [];
+  let editing = null;
+  let openMode = '';
+
+  class XCell extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: 'open' });
+    }
+  }
+  customElements.define('x-cell', XCell);
+
+  // open: dblclick (a double click opens), click (a click opens) or key (the cell takes focus; F2 or Enter opens).
+  function table(id, open, shadow) {
+    const tbl = document.getElementById(id);
+    if (!tbl) return;
+    openMode = open;
+    const head = tbl.createTHead().insertRow();
+    for (const h of ['Name', 'Qty', 'Note']) head.appendChild(document.createElement('th')).textContent = h;
+    const rows = [['Alpha', '10', 'a'], ['Beta', '20', 'b'], ['Gamma', '30', 'c'], ['Delta', '40', 'd'], ['Omega', '50', 'e']];
+    const body = tbl.createTBody();
+    for (const row of rows) {
+      const tr = body.insertRow();
+      for (const v of row) {
+        const td = tr.insertCell();
+        const holder = document.createElement(shadow ? 'x-cell' : 'div');
+        const root = shadow ? holder.shadowRoot : holder;
+        const cell = { v, holder, root, td };
+        all.push(cell);
+        if (!shadow) holder.className = 'cellbox';
+        if (open === 'key') holder.tabIndex = 0;
+        td.appendChild(holder);
+        show(cell);
+        if (open === 'dblclick') td.addEventListener('dblclick', () => edit(cell));
+        if (open === 'click') td.addEventListener('click', () => edit(cell));
+        if (open === 'key') {
+          holder.addEventListener('keydown', (e) => {
+            if (!editing && (e.key === 'F2' || e.key === 'Enter')) {
+              e.preventDefault();
+              edit(cell);
+            }
+          });
+        }
+      }
+    }
+  }
+  function show(cell) {
+    const span = document.createElement('span');
+    span.textContent = cell.v;
+    cell.root.replaceChildren(span);
+  }
+  function edit(cell) {
+    if (editing) return;
+    const input = document.createElement('input');
+    input.value = cell.v;
+    editing = { cell, input };
+    cell.root.replaceChildren(input);
+    input.focus();
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (bug === 'esc-keeps') finish(true);
+        else finish(false);
+      } else if (e.keyCode === 13) {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === 'Tab') {
+        // Tab commits and moves to the next cell: it opens an editor there, or only selects the cell when cells open on a key.
+        e.preventDefault();
+        const next = all[(all.indexOf(cell) + 1) % all.length];
+        finish(true);
+        if (openMode === 'key') next.holder.focus();
+        else edit(next);
+      }
+    });
+  }
+  function finish(keep) {
+    const { cell, input } = editing;
+    editing = null;
+    if (keep && input.value !== cell.v) {
+      undo.push({ cell, old: cell.v });
+      cell.v = input.value;
+    }
+    show(cell);
+    if (cell.holder.tabIndex === 0) cell.holder.focus();
+  }
+  // A click outside the table commits what is typed.
+  document.addEventListener('mousedown', (e) => {
+    if (editing && !e.composedPath().includes(editing.cell.td) && bug !== 'editor-stuck') finish(true);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (editing || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+    const u = undo.pop();
+    if (u && bug !== 'undo-broken') {
+      u.cell.v = u.old;
+      show(u.cell);
+    }
+  });
+  table('dbl', 'dblclick', false);
+  table('shadow', 'click', true);
+  table('divt', 'key', false);
+
+  // Cards: a press starts a drag (the card follows the mouse), Esc cancels, a release drops the card where the mouse is.
+  let drag = null;
+  for (const card of document.querySelectorAll('.card')) {
+    card.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      drag = { card, x0: e.clientX, y0: e.clientY };
+    });
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x0;
+    const dy = e.clientY - drag.y0;
+    if (Math.abs(dx) + Math.abs(dy) < 4) return;
+    drag.card.classList.add('dragging');
+    drag.card.style.transform = 'translate(' + dx + 'px, ' + dy + 'px)';
+  });
+  function cancelDrag() {
+    drag.card.classList.remove('dragging');
+    drag.card.style.transform = '';
+    drag = null;
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && drag && bug !== 'dom-drag-commits') cancelDrag();
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!drag) return;
+    const card = drag.card;
+    drag = null;
+    card.classList.remove('dragging');
+    card.style.transform = '';
+    const cols = Array.from(document.querySelectorAll('.col'));
+    const col = cols.find((c) => { const r = c.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right; });
+    if (!col) return;
+    const before = Array.from(col.children).find((c) => {
+      if (c === card) return false;
+      const r = c.getBoundingClientRect();
+      return e.clientY < r.top + r.height / 2;
+    });
+    col.insertBefore(card, before || null);
+  });
 })();
 </script>
 </body>

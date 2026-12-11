@@ -26,10 +26,13 @@ var probeJS string
 
 const (
 	probeDefaultBudget   = 45 * time.Second // all fixed waits of one page, discovery included (probe_budget_sec changes it)
-	probeDiscoveryBudget = 8 * time.Second  // the part of it that discovery may use
+	probeDiscoveryBudget = 12 * time.Second // the part of it that discovery of cells may use
+	probeGrabBudget      = 6 * time.Second  // more on top of it for pressing DOM items to see whether they can be grabbed
 	probeMaxSurfaces     = 3
 	probeMaxCells        = 8
+	probeMaxItems        = 8
 	probeMaxClicks       = 60
+	probeDOMCellPoints   = 12
 	probeMenuCells       = 2
 	probeIMECells        = 3
 	probeCommitCells     = 4 // cells that get the commit, Tab and Delete checks (each takes about 2 s)
@@ -57,6 +60,9 @@ type ProbeCheck struct {
 	Check  string `json:"check"`
 	Status string `json:"status"` // PASS, FAIL, WARN, SKIP, NOTE
 	Detail string `json:"detail,omitempty"`
+	// Key and Known are set on FAIL and WARN: the baseline key (see probeKey) and whether the baseline covers the finding.
+	Key   string `json:"key,omitempty"`
+	Known bool   `json:"known"`
 }
 
 // ProbeReport is what the edit probe found on one page and what it checked.
@@ -95,6 +101,7 @@ type probeCell struct {
 	rect    probeRect // relative to the surface's top-left corner
 	px, py  float64   // the click that opened the editor, relative to the surface
 	value   string
+	gesture string // what opens this cell's editor: click, f2, enter or dblclick
 }
 
 type probeItem struct {
@@ -109,6 +116,10 @@ type prober struct {
 	hooks probeHooks
 
 	rep        ProbeReport
+	gesture    map[int]string // the gesture that opened an editor on a surface, tried first on its other points
+	sticky     map[int]bool   // surfaces whose editor Esc does not take away
+	startURL   string
+	stopped    bool // a click navigated away; the probe stops
 	cells      []probeCell
 	items      []probeItem
 	slept      time.Duration
@@ -118,19 +129,11 @@ type prober struct {
 
 // runProbe runs the edit probe on the page cl shows and stores the result on shot.
 func runProbe(ctx context.Context, cl *cdp.Client, opts Options, shot *ShotResult, hooks probeHooks) {
-	p := &prober{ctx: ctx, cl: cl, opts: opts, hooks: hooks, writeNotes: map[string][]string{}}
+	p := &prober{ctx: ctx, cl: cl, opts: opts, hooks: hooks, writeNotes: map[string][]string{}, gesture: map[int]string{}, sticky: map[int]bool{}}
 	p.rep.Checks = []ProbeCheck{}
 	p.run()
+	// The checks' FAIL and WARN lines become the shot's issues in finalizeProbe, once the baseline is known.
 	shot.Probe = &p.rep
-	for _, c := range p.rep.Checks {
-		if c.Status != "FAIL" && c.Status != "WARN" {
-			continue
-		}
-		shot.Issues = append(shot.Issues, fmt.Sprintf("probe %s: %s", c.Check, c.Detail))
-		if c.Status == "FAIL" || shot.Status == "PASS" {
-			shot.Status = c.Status
-		}
-	}
 }
 
 func (p *prober) add(target, check, status, detail string) {
@@ -261,20 +264,36 @@ func (p *prober) cellPoint(c probeCell) (x, y float64, rect probeRect, ok bool) 
 	return f.Rect.X + c.px, f.Rect.Y + c.py, probeRect{f.Rect.X + c.rect.X, f.Rect.Y + c.rect.Y, c.rect.W, c.rect.H}, true
 }
 
-// openEditor clicks the cell and presses F2, then returns the edit field that appeared.
+// startAt starts an edit on the point (x, y) the way gesture says: a click, a click then F2 or Enter, or a double click.
+func (p *prober) startAt(gesture string, x, y float64) {
+	if gesture == "dblclick" {
+		p.click(x, y, "dblclick")
+		p.sleep(120)
+		return
+	}
+	p.click(x, y, "click")
+	p.sleep(60)
+	switch gesture {
+	case "f2":
+		p.key("F2")
+	case "enter":
+		p.key("Enter")
+	}
+	p.sleep(90)
+}
+
+// openEditor opens the cell's editor with the gesture that opened it during discovery, and returns the edit field that
+// appeared (nil when there is none). ok is false when the surface is gone.
 func (p *prober) openEditor(c probeCell) (*probeEditor, bool) {
 	x, y, near, ok := p.cellPoint(c)
 	if !ok {
 		return nil, false
 	}
-	p.click(x, y, "click")
-	p.sleep(60)
-	p.key("F2")
-	p.sleep(90)
+	p.startAt(c.gesture, x, y)
 	return p.editor(c.surface, &near), true
 }
 
-// read returns the value a cell's editor shows (click, F2, read, Esc). ok is false when no editor appeared.
+// read returns the value a cell's editor shows (open, read, Esc). ok is false when no editor appeared.
 func (p *prober) read(c probeCell) (string, bool) {
 	e, ok := p.openEditor(c)
 	p.key("Escape")
@@ -283,6 +302,61 @@ func (p *prober) read(c probeCell) (string, bool) {
 		return "", false
 	}
 	return e.Value, true
+}
+
+// startByKey opens the editor of the cell that is selected now: with the key of the cell's gesture, or F2 and then Enter
+// when the cell opens on a click. It returns the edit field (nil when none opened).
+func (p *prober) startByKey(c probeCell) *probeEditor {
+	keys := []string{"F2", "Enter"}
+	switch c.gesture {
+	case "f2":
+		keys = []string{"F2"}
+	case "enter":
+		keys = []string{"Enter"}
+	}
+	for _, k := range keys {
+		p.key(k)
+		p.sleep(90)
+		if e := p.editor(c.surface, nil); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// beginTyping selects the cell and types into it. Most sheets start an edit on a key; when typing opens no editor, the
+// cell is opened with its gesture, everything in it is selected and the text is typed over it. It returns false when no
+// editor shows in the end.
+func (p *prober) beginTyping(c probeCell, text string) bool {
+	if !p.clickCell(c) {
+		return false
+	}
+	p.typeText(text)
+	p.sleep(120)
+	if p.editor(c.surface, nil) != nil {
+		return true
+	}
+	p.key("Escape")
+	p.sleep(100)
+	if e, ok := p.openEditor(c); !ok || e == nil {
+		return false
+	}
+	_ = p.call("__lp.selectAll()", nil)
+	p.typeText(text)
+	p.sleep(120)
+	return p.editor(c.surface, nil) != nil
+}
+
+// selectOnly selects the cell and closes the editor when the click opened one (a cell that opens on a click cannot be
+// selected without it), so that a shortcut goes to the cell and not to the text in an editor.
+func (p *prober) selectOnly(c probeCell) {
+	if !p.clickCell(c) {
+		return
+	}
+	if p.editor(c.surface, nil) != nil {
+		p.key("Escape")
+		p.sleep(100)
+	}
 }
 
 // clickCell selects the cell again without opening an editor.
@@ -298,10 +372,10 @@ func (p *prober) clickCell(c probeCell) bool {
 
 func (p *prober) run() {
 	p.phase("discovery", "page", p.discover)
-	if p.rep.Surfaces == 0 {
+	p.rep.Cells, p.rep.Items = len(p.cells), len(p.items)
+	if p.stopped || (p.rep.Surfaces == 0 && len(p.items) == 0) {
 		return
 	}
-	p.rep.Cells, p.rep.Items = len(p.cells), len(p.items)
 
 	for i, c := range p.cells {
 		target := cellTarget(i, c)
@@ -415,6 +489,9 @@ func (p *prober) cellEditorOpen() bool {
 			continue
 		}
 		done[c.surface] = true
+		if p.sticky[c.surface] {
+			continue
+		}
 		f, ok := p.focus(c.surface)
 		if !ok {
 			continue
@@ -448,14 +525,65 @@ func (p *prober) discover() {
 		return
 	}
 	p.rep.Surfaces = len(surfaces)
+	if len(surfaces) == 0 {
+		// Parts that draw late (a timeline that paints after its first frames) are not there yet on a page that has just
+		// loaded: look once more after a moment before saying there is nothing.
+		var cands []struct{ G int }
+		_ = p.call("__lp.findGrabbables()", &cands)
+		if len(cands) == 0 {
+			p.sleep(1500)
+			if err := p.call("__lp.findSurfaces()", &surfaces); err != nil {
+				return
+			}
+			p.rep.Surfaces = len(surfaces)
+		}
+	}
 	_ = p.call("__lp.snapshotEditors()", nil)
-	for _, s := range surfaces {
+	p.startURL = p.pageURL()
+	for n, s := range surfaces {
+		if p.stopped {
+			break
+		}
 		if len(p.cells) < probeMaxCells {
-			p.discoverCells(s.I)
+			// Every surface gets its share of what discovery has left, so that a surface without editors cannot use it all.
+			limit := p.slept + (probeDiscoveryBudget-p.slept)/time.Duration(len(surfaces)-n)
+			p.discoverCells(s.I, limit)
 		}
 		p.discoverItems(s.I)
 	}
+	if !p.stopped {
+		p.discoverGrabbables()
+	}
 	p.closeLeftoverDialogs()
+}
+
+// pageURL is the address of the page now.
+func (p *prober) pageURL() string {
+	raw, err := p.cl.Call(p.ctx, "Runtime.evaluate", map[string]any{"expression": "location.href", "returnByValue": true})
+	if err != nil {
+		return ""
+	}
+	var wrap struct{ Result struct{ Value string } }
+	if json.Unmarshal(raw, &wrap) != nil {
+		return ""
+	}
+	return wrap.Result.Value
+}
+
+// leftPage says whether a click of discovery took the page somewhere else (a table row that is a link). The probe then
+// goes back and stops: what is left of it would act on another page.
+func (p *prober) leftPage() bool {
+	if p.stopped {
+		return true
+	}
+	if now := p.pageURL(); now != "" && p.startURL != "" && now != p.startURL {
+		p.stopped = true
+		_ = p.evalRaw("history.back()", nil)
+		p.sleep(400)
+		p.add("page", "discovery", "NOTE", "probe stopped: a click during discovery went to another page ("+truncateProbe(now, 80)+")")
+		return true
+	}
+	return false
 }
 
 // closeLeftoverDialogs closes dialogs that a double click of the discovery opened and left behind, so that the checks start
@@ -470,6 +598,9 @@ func (p *prober) closeLeftoverDialogs() {
 		p.sleep(300)
 		if open := p.dialogOpen(); open {
 			p.clickCloseButton()
+		}
+		if p.dialogOpen() {
+			return // one that cannot be closed stays; trying again changes nothing
 		}
 	}
 }
@@ -490,12 +621,135 @@ func (p *prober) discoverItems(si int) {
 	}
 }
 
-// discoverCells clicks over the surface in a grid. A click that leaves a text field focused is followed by F2; when an
-// edit field shows over the surface, the spot is an editable cell. Esc always follows. Enter is never tried: it commits.
-func (p *prober) discoverCells(si int) {
+// discoverGrabbables finds DOM items (cards, bars, events, list rows) that a page lets you grab: candidates are
+// [draggable=true], elements with a grab or move cursor and blocks that repeat. Each candidate is pressed and moved 14 px;
+// when it, its ancestors or its surroundings change, it can be grabbed and its group becomes items.
+func (p *prober) discoverGrabbables() {
+	if len(p.items) >= probeMaxItems {
+		return
+	}
+	var cands []struct {
+		G     int
+		Label string
+		N     int
+	}
+	if err := p.call("__lp.findGrabbables()", &cands); err != nil {
+		return
+	}
+	for _, c := range cands {
+		if len(p.items) >= probeMaxItems || p.stopped || !p.afford(700*time.Millisecond, probeDiscoveryBudget+probeGrabBudget) {
+			return
+		}
+		var pt *struct {
+			X, Y float64
+			Area probeRect
+			Vw   float64
+			Vh   float64
+			Sx   float64
+			Sy   float64
+		}
+		if err := p.call(fmt.Sprintf("__lp.grabPoint(%d)", c.G), &pt); err != nil || pt == nil {
+			continue
+		}
+		fr := probeFrame{Vw: pt.Vw, Vh: pt.Vh, Sx: pt.Sx, Sy: pt.Sy}
+		fr.Rect.X, fr.Rect.Y, fr.Rect.W, fr.Rect.H = pt.Area.X, pt.Area.Y, pt.Area.W, pt.Area.H
+		// A part that moves an item only once it is selected pans on the first press; a click selects
+		// it, so after a click a pan is tried once more.
+		grabbed := false
+		for attempt := 0; attempt < 2; attempt++ {
+			var pan bool
+			grabbed, pan = p.pressAndMove(c.G, pt.X, pt.Y, fr)
+			if !pan || grabbed {
+				break
+			}
+			p.click(pt.X, pt.Y, "click")
+			p.sleep(100)
+			p.key("Escape")
+		}
+		if p.leftPage() {
+			return
+		}
+		if !grabbed {
+			continue
+		}
+		var made []struct {
+			K     int
+			Si    int
+			Label string
+		}
+		if err := p.call(fmt.Sprintf("__lp.acceptGroup(%d)", c.G), &made); err != nil {
+			continue
+		}
+		for _, m := range made {
+			p.items = append(p.items, probeItem{k: m.K, surface: m.Si, label: m.Label})
+		}
+	}
+}
+
+// pressAndMove presses on the candidate, moves 14 px in three steps and says whether something was picked up (the element or
+// an ancestor changed class or style, a ghost showed up, or the pixels around it changed) and whether what moved was the whole
+// group (a pan). It lets go where it pressed, after an Esc.
+func (p *prober) pressAndMove(g int, x, y float64, fr probeFrame) (grabbed, pan bool) {
+	p.mouse("mouseMoved", x, y, false)
+	p.sleep(50)
+	_ = p.call(fmt.Sprintf("__lp.grabBefore(%d)", g), nil)
+	p.mouse("mousePressed", x, y, true)
+	p.sleep(30)
+	// The press alone changes pixels (a focus ring, a pressed look); only what the move changes counts as a grab.
+	hashBefore := p.surfaceHash(fr)
+	for i := 1; i <= 3; i++ {
+		t := float64(i) / 3
+		p.mouse("mouseMoved", x+14*t, y+6*t, true)
+		p.sleep(12)
+	}
+	p.sleep(100)
+	var after struct{ Attrs, Ghost, Selected, Pan bool }
+	_ = p.call("__lp.grabAfter()", &after)
+	grabbed = after.Attrs || after.Ghost
+	if !grabbed && !after.Selected && hashBefore != "" {
+		grabbed = p.surfaceHash(fr) != hashBefore
+	}
+	// What moves every member of the group together is a pan or a scroll, not an item that was picked up.
+	if after.Pan && !after.Ghost {
+		grabbed = false
+	}
+	// Let go where the press was, so that a drop does not move anything.
+	p.key("Escape")
+	for i := 2; i >= 0; i-- {
+		t := float64(i) / 3
+		p.mouse("mouseMoved", x+14*t, y+6*t, true)
+	}
+	p.mouse("mouseReleased", x, y, true)
+	p.sleep(80)
+	p.key("Escape") // a release is a click, and a click may open an editor or a menu
+	p.sleep(40)
+	return grabbed, after.Pan && !after.Ghost
+}
+
+// gestureOrder is the order the gestures are tried in on a surface: the one that worked on it before first.
+func (p *prober) gestureOrder(si int) []string {
+	order := []string{"click", "f2", "enter", "dblclick"}
+	g, ok := p.gesture[si]
+	if !ok {
+		return order
+	}
+	out := []string{g}
+	for _, o := range order {
+		if o != g {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// discoverCells tries to open an editor on points of the surface. A DOM table is tried on the centres of its real cells,
+// anything else on a grid of points. On a point it tries, in turn, a click, a click and F2, a click and Enter, and a double
+// click (the one that worked on the surface before first); an edit field that was not there before the gesture and holds the
+// point is the editor of a cell. Esc follows every gesture that opened one. A typed key is never used to find one: it
+// changes a value.
+func (p *prober) discoverCells(si int, limit time.Duration) {
 	const cols, rows = 8, 7
-	clicks := 0
-	found := 0
+	points := 0
 	known := func(x, y float64, f probeFrame) bool {
 		for _, c := range p.cells {
 			if c.surface != si {
@@ -508,91 +762,92 @@ func (p *prober) discoverCells(si int) {
 		}
 		return false
 	}
-	try := func(x, y float64, f probeFrame, double bool) {
-		action := "click"
-		if double {
-			action = "dblclick"
-		}
-		// A field that is already there under the click (a plain form input in a grid) is not an editor the click opens.
-		var fieldThere bool
-		_ = p.call(fmt.Sprintf("__lp.inputAt(%v, %v)", x, y), &fieldThere)
-		if fieldThere {
-			return
-		}
-		p.click(x, y, action)
-		clicks++
-		p.sleep(40)
-		var active bool
-		_ = p.call("__lp.activeEditable()", &active)
-		if !active {
-			if double {
-				p.key("Escape") // a double click may have opened a dialog
-				p.sleep(40)
-			}
-			return
-		}
-		if !double {
-			p.key("F2")
-			p.sleep(90)
-		}
-		ed := p.editor(si, nil)
-		p.key("Escape")
-		p.sleep(120)
-		// An edit field that Esc does not take away is a plain input that is always there, not an editor of a cell.
-		if ed != nil {
-			if again := p.editor(si, &probeRect{ed.X, ed.Y, ed.W, ed.H}); again != nil && abs(again.X-ed.X) < 2 && abs(again.Y-ed.Y) < 2 {
-				return
-			}
-		}
-		// An edit field that is elsewhere (a search box in the page's toolbar that happens to take focus) is not this spot's editor.
-		if ed == nil || x < ed.X-8 || x > ed.X+ed.W+8 || y < ed.Y-8 || y > ed.Y+ed.H+8 {
-			return
-		}
-		rect := probeRect{ed.X - f.Rect.X, ed.Y - f.Rect.Y, ed.W, ed.H}
-		for _, c := range p.cells {
-			if c.surface == si && abs(c.rect.X-rect.X) < 2 && abs(c.rect.Y-rect.Y) < 2 {
-				return
-			}
-		}
-		p.cells = append(p.cells, probeCell{surface: si, rect: rect, px: x - f.Rect.X, py: y - f.Rect.Y, value: ed.Value})
-		found++
-	}
-	grid := func(c, r int, double bool) bool {
-		if clicks >= probeMaxClicks || len(p.cells) >= probeMaxCells || !p.afford(300*time.Millisecond, probeDiscoveryBudget) {
+	// try runs the gestures on a point relative to the surface. It returns false when discovery of this surface is over.
+	try := func(px, py float64) bool {
+		if points >= probeMaxClicks || len(p.cells) >= probeMaxCells || p.stopped || !p.afford(400*time.Millisecond, limit) {
 			return false
 		}
 		f, ok := p.focus(si)
 		if !ok {
 			return false
 		}
+		x, y := f.Rect.X+px, f.Rect.Y+py
+		if x < 1 || y < 1 || x >= f.Vw-1 || y >= f.Vh-1 || known(x, y, f) {
+			return true
+		}
+		// A field that is already there under the point (a plain form input in a grid) is not an editor the gesture opens,
+		// and a link or button would act on the click.
+		var under string
+		_ = p.call(fmt.Sprintf("__lp.controlAt(%v, %v)", x, y), &under)
+		if under != "" {
+			return true
+		}
+		points++
+		for _, g := range p.gestureOrder(si) {
+			_ = p.call(fmt.Sprintf("__lp.gestureStart(%v, %v)", x, y), nil)
+			p.startAt(g, x, y)
+			var ed *probeEditor
+			_ = p.call(fmt.Sprintf("__lp.gestureFind(%v, %v)", x, y), &ed)
+			if ed == nil {
+				if g == "dblclick" {
+					p.key("Escape") // a double click may have opened a dialog
+					p.sleep(40)
+				}
+				continue
+			}
+			p.key("Escape")
+			p.sleep(120)
+			// An edit field that was already showing at the point is a plain input and was left out above. One that was not
+			// showing and that Esc does not take away is an editor all the same (a selection box that is always on the
+			// cell, or one that ignores Esc): the surface is marked, and the checks that need an editor to go away are not
+			// held against it.
+			var stays bool
+			_ = p.call(fmt.Sprintf("__lp.foundStays(%v, %v)", x, y), &stays)
+			if stays {
+				p.sticky[si] = true
+			}
+			rect := probeRect{ed.X - f.Rect.X, ed.Y - f.Rect.Y, ed.W, ed.H}
+			for _, c := range p.cells {
+				if c.surface == si && abs(c.rect.X-rect.X) < 2 && abs(c.rect.Y-rect.Y) < 2 {
+					return true
+				}
+			}
+			p.cells = append(p.cells, probeCell{surface: si, rect: rect, px: px, py: py, value: ed.Value, gesture: g})
+			p.gesture[si] = g
+			break
+		}
+		return !p.leftPage()
+	}
+	f, ok := p.focus(si)
+	if !ok {
+		return
+	}
+	var dom []struct{ X, Y float64 }
+	if err := p.call(fmt.Sprintf("__lp.cellPoints(%d)", si), &dom); err == nil && len(dom) > 0 {
+		for _, d := range dom {
+			if !try(d.X-f.Rect.X, d.Y-f.Rect.Y) {
+				return
+			}
+		}
+		return
+	}
+	// A canvas or a grid of plain elements: a grid of points, visited so that early points are far apart.
+	for i := 0; i < cols*rows; i++ {
+		idx := (i * 17) % (cols * rows)
+		c, r := idx%cols, idx/cols
+		f, ok := p.focus(si)
+		if !ok {
+			return
+		}
 		x0, y0 := max(f.Rect.X, 0), max(f.Rect.Y, 0)
 		x1, y1 := min(f.Rect.X+f.Rect.W, f.Vw), min(f.Rect.Y+f.Rect.H, f.Vh)
 		if x1-x0 < 20 || y1-y0 < 20 {
-			return false
+			return
 		}
 		x := x0 + (x1-x0)*(float64(c)+0.5)/cols
 		y := y0 + (y1-y0)*(float64(r)+0.5)/rows
-		if !known(x, y, f) {
-			try(x, y, f, double)
-		}
-		return true
-	}
-	for r := 0; r < rows; r++ {
-		for c := 0; c < cols; c++ {
-			if !grid(c, r, false) {
-				return
-			}
-		}
-	}
-	if found > 0 {
-		return
-	}
-	// Nothing opened with a click and F2: some editors only start on a double click.
-	for r := 0; r < rows; r += 2 {
-		for c := 0; c < cols; c += 2 {
-			if !grid(c, r, true) {
-				return
-			}
+		if !try(x-f.Rect.X, y-f.Rect.Y) {
+			return
 		}
 	}
 }
@@ -626,13 +881,7 @@ func (p *prober) cancelTyping(target string, c probeCell) {
 		p.add(target, check, "SKIP", "the cell's editor did not open again")
 		return
 	}
-	if !p.clickCell(c) {
-		p.add(target, check, "SKIP", "surface not found")
-		return
-	}
-	p.typeText("q7")
-	p.sleep(120)
-	if p.editor(c.surface, nil) == nil {
+	if !p.beginTyping(c, "q7") {
 		p.key("Escape")
 		p.sleep(100)
 		p.add(target, check, "SKIP", "typing did not open an editor")
@@ -807,6 +1056,12 @@ func (p *prober) dragCancel(target string, it probeItem) {
 	}
 	hashBefore := p.surfaceHash(f)
 	to := point{X: from.X + 90, Y: from.Y + 36}
+	// An item of a DOM list is dragged past its neighbour, where a drop changes the order; a fixed step could drop it in
+	// its own place and make an Esc that does nothing look like one that works.
+	var vec *struct{ Dx, Dy float64 }
+	if err := p.call(fmt.Sprintf("__lp.dragVector(%d)", it.k), &vec); err == nil && vec != nil {
+		to = point{X: from.X + vec.Dx, Y: from.Y + vec.Dy}
+	}
 	p.mouse("mouseMoved", from.X, from.Y, false)
 	p.mouse("mousePressed", from.X, from.Y, true)
 	for i := 1; i <= 8; i++ {
@@ -927,13 +1182,7 @@ func (p *prober) commitUndo(target string, c probeCell) {
 		p.add(target, check, "SKIP", "the cell's editor did not open")
 		return
 	}
-	if !p.clickCell(c) {
-		p.add(target, check, "SKIP", "surface not found")
-		return
-	}
-	p.typeText("q7")
-	p.sleep(120)
-	if p.editor(c.surface, nil) == nil {
+	if !p.beginTyping(c, "q7") {
 		p.key("Escape")
 		p.sleep(100)
 		p.add(target, check, "SKIP", "typing did not open an editor")
@@ -972,7 +1221,7 @@ func (p *prober) tryUndo(c probeCell, b string) (string, bool) {
 		if i > 0 && cval != b {
 			break // the first key already changed the value
 		}
-		p.clickCell(c)
+		p.selectOnly(c)
 		p.key(combo)
 		p.sleep(200)
 		if cval, ok = p.read(c); !ok {
@@ -998,16 +1247,31 @@ func (p *prober) imeConfirm(target string, c probeCell) {
 		p.add(target, check, "SKIP", "surface not found")
 		return
 	}
-	_, _ = p.cl.Call(p.ctx, "Input.imeSetComposition", map[string]any{"text": "にほん", "selectionStart": 3, "selectionEnd": 3})
-	p.sleep(150)
+	compose := func() {
+		_, _ = p.cl.Call(p.ctx, "Input.imeSetComposition", map[string]any{"text": "にほん", "selectionStart": 3, "selectionEnd": 3})
+		p.sleep(150)
+	}
+	compose()
 	if p.editor(c.surface, nil) == nil {
+		// Composing opened no editor: open the cell with its gesture and compose in the editor.
 		p.key("Escape")
 		p.sleep(100)
-		p.add(target, check, "SKIP", "typing through an IME did not open the editor")
-		return
+		if e, ok := p.openEditor(c); !ok || e == nil {
+			p.add(target, check, "SKIP", "typing through an IME did not open the editor")
+			return
+		}
+		compose()
+		if p.editor(c.surface, nil) == nil {
+			p.key("Escape")
+			p.sleep(100)
+			p.add(target, check, "SKIP", "typing through an IME did not open the editor")
+			return
+		}
 	}
 	const committed = "the Enter that confirms an IME conversion committed the cell"
-	enter := map[string]any{"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+	// What Chrome sends for the Enter that confirms a conversion: key Enter, but keyCode 229 (an IME is processing the key).
+	// A part that tests keyCode 13 is right to ignore it; one that tests only the key name commits.
+	enter := map[string]any{"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 229}
 	down := map[string]any{"type": "rawKeyDown"}
 	up := map[string]any{"type": "keyUp"}
 	for k, v := range enter {
@@ -1035,6 +1299,10 @@ func (p *prober) imeConfirm(target string, c probeCell) {
 	}
 	p.key("Escape")
 	p.sleep(150)
+	if p.sticky[c.surface] {
+		p.add(target, check, "SKIP", "the editor of this surface does not go away on Esc (see cancel typing)")
+		return
+	}
 	after, ok := p.read(c)
 	switch {
 	case !ok:
@@ -1063,10 +1331,11 @@ func (p *prober) tabMoves(target string, c probeCell) {
 	}
 	p.key("Tab")
 	p.sleep(100)
-	p.key("F2")
-	p.sleep(90)
 	_, _, here, _ := p.cellPoint(c)
 	e := p.editor(c.surface, nil)
+	if e == nil {
+		e = p.startByKey(c)
+	}
 	p.key("Escape")
 	p.sleep(100)
 	if e == nil {
@@ -1233,6 +1502,7 @@ func (p *prober) openCancel(target string, it probeItem) {
 		p.add(target, check, "SKIP", "item layer not found")
 		return
 	}
+	p.closeLeftoverDialogs() // what an earlier check left open (a click that ended a drag) is not this check's
 	_ = p.call("__lp.markDialogs()", nil)
 	p.click(pt.X, pt.Y, "dblclick")
 	p.sleep(500)
@@ -1398,6 +1668,10 @@ func (p *prober) arrowKeys(target string, c probeCell) {
 	if !p.affordCheck(target, check, 2000*time.Millisecond) {
 		return
 	}
+	if p.sticky[c.surface] {
+		p.add(target, check, "SKIP", "the editor of this surface does not go away on Esc, so arrow keys act in it")
+		return
+	}
 	a, ok := p.read(c)
 	if !ok {
 		p.add(target, check, "SKIP", "the cell's editor did not open")
@@ -1410,9 +1684,7 @@ func (p *prober) arrowKeys(target string, c probeCell) {
 	_, _, here, _ := p.cellPoint(c)
 	p.key("ArrowRight")
 	p.sleep(100)
-	p.key("F2")
-	p.sleep(90)
-	right := p.editor(c.surface, nil)
+	right := p.startByKey(c)
 	p.key("Escape")
 	p.sleep(100)
 	if right == nil || (abs(right.X-here.X) < 2 && abs(right.Y-here.Y) < 2) {
@@ -1421,9 +1693,7 @@ func (p *prober) arrowKeys(target string, c probeCell) {
 	}
 	p.key("ArrowLeft")
 	p.sleep(100)
-	p.key("F2")
-	p.sleep(90)
-	left := p.editor(c.surface, nil)
+	left := p.startByKey(c)
 	p.key("Escape")
 	p.sleep(100)
 	failed := false
@@ -1448,6 +1718,10 @@ func (p *prober) clickAway(target string, c probeCell) {
 	if !p.affordCheck(target, check, 3000*time.Millisecond) {
 		return
 	}
+	if p.sticky[c.surface] {
+		p.add(target, check, "SKIP", "the editor of this surface does not go away on Esc, so it cannot be told from a stuck one")
+		return
+	}
 	a, ok := p.read(c)
 	if !ok {
 		p.add(target, check, "SKIP", "the cell's editor did not open")
@@ -1462,9 +1736,7 @@ func (p *prober) clickAway(target string, c probeCell) {
 		p.add(target, check, "SKIP", "no empty spot outside the surface found")
 		return
 	}
-	p.typeText("q7")
-	p.sleep(120)
-	if p.editor(c.surface, nil) == nil {
+	if !p.beginTyping(c, "q7") {
 		p.key("Escape")
 		p.sleep(100)
 		p.add(target, check, "SKIP", "typing did not open an editor")

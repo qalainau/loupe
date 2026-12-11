@@ -44,6 +44,15 @@ func checkSummary(rep *audit.Report, version string) string {
 		b.WriteString(l + "\n")
 	}
 
+	hinted := false
+	hint := func() {
+		if hinted {
+			return
+		}
+		hinted = true
+		// An existing app always has findings on its first run; the baseline turns them into a to-do list.
+		b.WriteString("       to accept the new ones as known, rerun with --update-looks-baseline; later runs then fail only on findings above it\n")
+	}
 	if len(rep.Summary.Looks) > 0 {
 		names := make([]string, 0, len(rep.Summary.Looks))
 		for name, t := range rep.Summary.Looks {
@@ -62,13 +71,15 @@ func checkSummary(rep *audit.Report, version string) string {
 			}
 			b.WriteString("looks: " + strings.Join(parts, ", ") + "\n")
 			if fresh > 0 {
-				// An existing app always has findings on its first run; the baseline turns them into a to-do list.
-				b.WriteString("       to accept the new ones as known, rerun with --update-looks-baseline; later runs then fail only on findings above it\n")
+				hint()
 			}
 		}
 	}
-	if line := probeSummary(rep); line != "" {
+	if line, fresh := probeSummary(rep); line != "" {
 		b.WriteString(line + "\n")
+		if fresh > 0 {
+			hint()
+		}
 	}
 	if d := rep.VisualDiff; d != nil {
 		maxPct := 0.0
@@ -86,9 +97,10 @@ func checkSummary(rep *audit.Report, version string) string {
 	return b.String()
 }
 
-// probeSummary is the one line about the edit probe ("" when it did not run on any page).
-func probeSummary(rep *audit.Report) string {
-	pages, surfaces, cells, items, checks, failed, skipped := 0, 0, 0, 0, 0, 0, 0
+// probeSummary is the one line about the edit probe ("" when it did not run on any page) and the number of findings that
+// the baseline does not cover.
+func probeSummary(rep *audit.Report) (string, int) {
+	pages, surfaces, cells, items, checks, failed, skipped, known, fresh := 0, 0, 0, 0, 0, 0, 0, 0, 0
 	for i := range rep.Shots {
 		p := rep.Shots[i].Probe
 		if p == nil {
@@ -100,21 +112,30 @@ func probeSummary(rep *audit.Report) string {
 		items += p.Items
 		checks += len(p.Checks)
 		for _, c := range p.Checks {
-			switch c.Status {
-			case "FAIL":
-				failed++
-			case "SKIP":
+			switch {
+			case c.Status == "SKIP":
 				skipped++
+			case (c.Status == "FAIL" || c.Status == "WARN") && c.Known:
+				known++
+			case c.Status == "FAIL":
+				failed++
+				fresh++
+			case c.Status == "WARN":
+				fresh++
 			}
 		}
 	}
 	switch {
 	case pages == 0:
-		return ""
-	case surfaces == 0 && failed == 0:
-		return fmt.Sprintf("probe: no editable surface found on %d pages", pages)
+		return "", 0
+	case surfaces == 0 && items == 0 && failed == 0 && known == 0:
+		return fmt.Sprintf("probe: no editable surface found on %d pages", pages), 0
 	}
-	return fmt.Sprintf("probe: %d surfaces, %d cells, %d items, %d checks (%d failed, %d skipped)", surfaces, cells, items, checks, failed, skipped)
+	extra := ""
+	if known > 0 {
+		extra = fmt.Sprintf(", %d known", known)
+	}
+	return fmt.Sprintf("probe: %d surfaces, %d cells, %d items, %d checks (%d failed%s, %d skipped)", surfaces, cells, items, checks, failed, extra, skipped), fresh
 }
 
 func shotLine(s *audit.ShotResult) string {

@@ -157,6 +157,8 @@ type DOMAudit struct {
 	InertiaFields      []string `json:"inertia_fields,omitempty"`
 	DOMNodes           int      `json:"dom_nodes"`
 	TextLength         int      `json:"text_length"`
+	VisibleCanvas      int      `json:"visible_canvas,omitempty"`   // canvases that show and are at least 200x100
+	VisibleElements    int      `json:"visible_elements,omitempty"` // elements of body that show (counted up to 20)
 	ScrollWidth        int      `json:"scroll_width"`
 	ClientWidth        int      `json:"client_width"`
 	HorizontalOverflow bool     `json:"horizontal_overflow"`
@@ -733,6 +735,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		looksTotals = totals
 		looksNotes = append(looksNotes, notes...)
 	}
+	probeNotes, err := finalizeProbe(opts, shots)
+	if err != nil {
+		return nil, err
+	}
+	looksNotes = append(looksNotes, probeNotes...)
 
 	tiles := make([]sheet.Tile, 0, len(shots))
 	var sum Summary
@@ -1313,6 +1320,24 @@ func waitForLoad(ctx context.Context, cl *cdp.Client, timeout time.Duration) {
 const auditJS = `((cfg) => {
   const h1El = document.querySelector('h1');
   const text = (document.body && document.body.innerText) ? document.body.innerText.trim() : '';
+  // A page drawn on canvas has little text; a visible canvas or a body full of visible elements is not an empty page.
+  let visibleCanvas = 0;
+  for (const c of document.querySelectorAll('canvas')) {
+    const r = c.getBoundingClientRect();
+    const cs = getComputedStyle(c);
+    if (r.width >= 200 && r.height >= 100 && cs.display !== 'none' && cs.visibility !== 'hidden') visibleCanvas++;
+  }
+  let visibleElements = 0;
+  if (document.body) {
+    for (const el of document.body.querySelectorAll('*')) {
+      if (['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      if (++visibleElements >= 20) break;
+    }
+  }
   const imgs = Array.from(document.querySelectorAll('img'));
   // A broken image has a real address, takes part in the layout and finished loading with no pixels. Placeholders such
   // as <img src=""> (editor and signature widgets), hidden images and lazy images that were never requested do not count.
@@ -1493,6 +1518,8 @@ const auditJS = `((cfg) => {
     inertia_fields: inertiaFields,
     dom_nodes: document.querySelectorAll('*').length,
     text_length: text.length,
+    visible_canvas: visibleCanvas,
+    visible_elements: visibleElements,
     scroll_width: document.documentElement.scrollWidth,
     client_width: document.documentElement.clientWidth,
     horizontal_overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
