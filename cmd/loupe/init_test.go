@@ -240,7 +240,7 @@ func TestInitInstallFilamentAndLoginFlow(t *testing.T) {
 		t.Fatalf("provider not patched:\n%s", src)
 	}
 	y, _ := os.ReadFile(filepath.Join(r.dir, "loupe.yaml"))
-	if strings.Contains(string(y), "pw") || !strings.Contains(string(y), "password: '${LOUPE_PASSWORD}'") || !strings.Contains(string(y), "baseline: loupe-known.json") {
+	if strings.Contains(string(y), "pw") || !strings.Contains(string(y), "password: '${LOUPE_PASSWORD}'") || !strings.Contains(string(y), "baseline: loupe-known.json") || !strings.Contains(string(y), "\nprobe: true\n") {
 		t.Fatalf("loupe.yaml:\n%s", y)
 	}
 	env := config.ReadEnvFile(filepath.Join(r.dir, ".env.loupe"))
@@ -252,7 +252,7 @@ func TestInitInstallFilamentAndLoginFlow(t *testing.T) {
 	os.Unsetenv("LOUPE_EMAIL")
 	os.Unsetenv("LOUPE_PASSWORD")
 	cfg, _, err := config.Load(filepath.Join(r.dir, "loupe.yaml"))
-	if err != nil || cfg.Email != "a@b.c" || cfg.Password != "pw" || !cfg.All || cfg.Looks == nil {
+	if err != nil || cfg.Email != "a@b.c" || cfg.Password != "pw" || !cfg.All || cfg.Looks == nil || cfg.Probe == nil || !*cfg.Probe {
 		t.Fatalf("config %+v err %v", cfg, err)
 	}
 

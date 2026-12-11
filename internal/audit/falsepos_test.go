@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/qalainau/loupe/internal/manifest"
 )
@@ -31,6 +32,16 @@ func falsePosServer() *httptest.Server {
 			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<canvas id="c" width="400" height="60" style="width:400px;height:60px"></canvas><script>const x=document.getElementById("c").getContext("2d");x.font="20px sans-serif";x.fillStyle="#000";x.fillText("51116",280,30);const e=280+x.measureText("51116").width*0.63;x.fillStyle="#fff";x.fillRect(e,0,400,60);x.fillStyle="#000";x.fillText("2026-10-01",e+1,30);</script>`+`</body></html>`)
 		case "/canvas-overlap":
 			fmt.Fprint(w, falsePosHead+`</head><body>`+filler+`<canvas id="c" width="400" height="60" style="width:400px;height:60px"></canvas><script>const x=document.getElementById("c").getContext("2d");x.font="20px sans-serif";x.fillStyle="#000";x.fillText("51116",280,30);const e=280+x.measureText("51116").width*0.63;x.fillText("2026-10-01",e+1,30);</script>`+`</body></html>`)
+		case "/clip-nested":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0}.frame{overflow:hidden}.card{width:400px;overflow:hidden}.cut{display:inline-block;width:60px;overflow:hidden;white-space:nowrap}.long{white-space:nowrap}</style></head><body>`+filler+
+				`<div class="frame"><section class="card"><span class="cut">A heading that does not fit in sixty pixels</span><div class="long">Another line that is much longer than the four hundred pixels of the card around it, so the card cuts it</div></section></div></body></html>`)
+		case "/clip-frame":
+			fmt.Fprint(w, falsePosHead+`<style>body{margin:0}.frame{overflow:hidden;white-space:nowrap}</style></head><body>`+filler+
+				`<div class="frame">`+strings.Repeat("A very long line of text that runs on and on past the right edge of the window. ", 40)+`</div></body></html>`)
+		case "/late-render":
+			fmt.Fprint(w, falsePosHead+`</head><body><div id="app"></div><script>setTimeout(function(){document.getElementById("app").innerHTML="<h1>Rendered late by a script</h1><p>This page draws its content a moment after load.</p>"},1200)</script></body></html>`)
+		case "/never-renders":
+			fmt.Fprint(w, falsePosHead+`</head><body><div id="app"></div></body></html>`)
 		case "/missing.png":
 			http.NotFound(w, r)
 		case "/clip-sr":
@@ -242,5 +253,67 @@ func TestWantSnapshotLimitsWarnShots(t *testing.T) {
 	o.Snapshots = true
 	if !o.wantSnapshot("WARN") || !o.wantSnapshot("PASS") {
 		t.Fatal("--snapshots saves every shot")
+	}
+}
+
+func TestSlowRenderingPageIsNotEmptyThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	srv := falsePosServer()
+	defer srv.Close()
+	rep := runLooksPages(t, Options{BaseURL: srv.URL, RouteSpecs: []manifest.Route{{Name: "late", Path: "/late-render"}, {Name: "never", Path: "/never-renders"}, {Name: "full", Path: "/clip-real"}}})
+	empty := func(name string) bool {
+		for _, is := range shotNamed(t, rep, name).Issues {
+			if strings.Contains(is, "page appears empty") {
+				return true
+			}
+		}
+		return false
+	}
+	if empty("late") {
+		t.Fatal("a page that draws after 1.2s must not be called empty")
+	}
+	if !empty("never") {
+		t.Fatal("a page that never draws must still be called empty")
+	}
+	if empty("full") {
+		t.Fatal("a page with content must not be called empty")
+	}
+}
+
+func TestSettleEmptyPageReturnsAtOnceWhenNotEmpty(t *testing.T) {
+	full := DOMAudit{TextLength: 100}
+	start := time.Now()
+	got := settleEmptyPage(full, 0, func() (DOMAudit, bool) { t.Fatal("must not re-run"); return DOMAudit{}, false })
+	if got.TextLength != 100 || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("a page with text must return at once: %+v after %v", got, time.Since(start))
+	}
+}
+
+// Clipped boxes nest: only the innermost one is reported, and a frame of the page that spills sideways is the horizontal
+// scroll check's business, not a clipped box.
+func TestClippedReportsTheInnermostBoxAndSkipsPageFramesThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	got := looksOf(t, []manifest.Route{{Name: "nested", Path: "/clip-nested"}, {Name: "frame", Path: "/clip-frame"}}, []string{"clipped"}, false)
+	if f := got["nested"]; len(f) != 1 || f[0].Kind != "span.cut" {
+		t.Fatalf("only the span that cuts its own text must count: %v", f)
+	}
+	if f := got["frame"]; len(f) != 0 {
+		t.Fatalf("a page frame wider than the window is not a clipped box: %v", f)
+	}
+}
+
+// A raw key on screen is found on the default language run too, with no locale switching configured.
+func TestKeysAreFoundWithoutLocaleVariantsThroughChrome(t *testing.T) {
+	chromeOrSkip(t)
+	got := looksOf(t, []manifest.Route{{Name: "keys", Path: "/keys"}}, []string{"keys"}, false)
+	var samples []string
+	for _, f := range got["keys"] {
+		if f.Check == "keys" {
+			samples = append(samples, f.Sample)
+		}
+	}
+	joined := strings.Join(samples, " ")
+	if len(samples) != 2 || !strings.Contains(joined, "filament-warp-table::labels.save") || !strings.Contains(joined, "messages::foo.bar") {
+		t.Fatalf("the two raw keys must count on the default run and nothing else: %v", samples)
 	}
 }

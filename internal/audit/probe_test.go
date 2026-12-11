@@ -277,6 +277,33 @@ func TestProbeFindsDOMEditorsByTheGestureThatOpensThem(t *testing.T) {
 	})
 }
 
+// A sheet whose editor is a contenteditable with no width, moved to the top-left of the cell while editing, with the text
+// drawn on the canvas: the focus moving to that field is what finds the cell. It must be found and pass when it behaves.
+func TestProbeFindsAnEditorWithNoWidth(t *testing.T) {
+	chromeOrSkip(t)
+	srv := probeServer(t)
+	defer srv.Close()
+	shot := runProbePage(t, srv, "?only=zero", true)
+	p := shot.Probe
+	if p == nil || p.Surfaces != 1 || p.Cells == 0 {
+		t.Fatalf("discovery: %+v", p)
+	}
+	if got := failedProbeChecks(shot); len(got) != 0 || shot.Status != "PASS" {
+		t.Fatalf("a well-behaved editor must not fail: %s %v %v", shot.Status, got, shot.Issues)
+	}
+	passed := map[string]bool{}
+	for _, c := range p.Checks {
+		if c.Status == "PASS" {
+			passed[c.Check] = true
+		}
+	}
+	for _, name := range []string{"cancel typing", "commit and undo"} {
+		if !passed[name] {
+			t.Errorf("no passing %q check: %+v", name, p.Checks)
+		}
+	}
+}
+
 // A page that moves cards with the mouse has no surface but has items; Esc must put the dragged card back.
 func TestProbeFindsDOMItemsAndChecksTheirDrag(t *testing.T) {
 	chromeOrSkip(t)

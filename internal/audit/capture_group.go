@@ -625,6 +625,13 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 		_ = json.Unmarshal(evalRes, &evalWrap)
 		var auditData DOMAudit
 		_ = json.Unmarshal([]byte(evalWrap.Result.Value), &auditData)
+		auditData = settleEmptyPage(auditData, sp.ExpectStatus, func() (DOMAudit, bool) {
+			r, err := call("Runtime.evaluate", map[string]any{"expression": auditExpression(opts), "returnByValue": true})
+			if err != nil {
+				return DOMAudit{}, false
+			}
+			return decodeAudit(r)
+		})
 
 		imgPath := filepath.Join(opts.OutDir, sp.Name+".png")
 		endShot := stage("screenshot")
@@ -731,6 +738,50 @@ func captureGroupTry(ctx context.Context, browser *cdp.Browser, grp shotGroup, o
 	}
 	healthy = true
 	return out, nil
+}
+
+// pageLooksEmpty is the condition evaluateAudit reports as an empty page.
+func pageLooksEmpty(a DOMAudit) bool {
+	return a.TextLength < 20 && a.VisibleCanvas == 0 && a.VisibleElements < 20
+}
+
+func decodeAudit(raw json.RawMessage) (DOMAudit, bool) {
+	var w struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	var a DOMAudit
+	if json.Unmarshal(raw, &w) != nil || json.Unmarshal([]byte(w.Result.Value), &a) != nil {
+		return DOMAudit{}, false
+	}
+	return a, true
+}
+
+// emptyPageWait and emptyPageStep bound how long a page that still looks empty gets to render before it is called empty.
+const (
+	emptyPageWait = 2500 * time.Millisecond
+	emptyPageStep = 250 * time.Millisecond
+)
+
+// settleEmptyPage gives a page that looks empty a short while to draw. It re-runs the in-page audit every step and
+// returns the first result that has more text or visible elements; a page that is not empty returns at once.
+func settleEmptyPage(first DOMAudit, expectStatus int, rerun func() (DOMAudit, bool)) DOMAudit {
+	if !pageLooksEmpty(first) || expectStatus >= 400 {
+		return first
+	}
+	deadline := time.Now().Add(emptyPageWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(emptyPageStep)
+		next, ok := rerun()
+		if !ok {
+			continue
+		}
+		if next.TextLength > first.TextLength || next.VisibleCanvas > first.VisibleCanvas || next.VisibleElements > first.VisibleElements {
+			return next
+		}
+	}
+	return first
 }
 
 type indexedResult struct {

@@ -3,7 +3,7 @@
 if (!window.__lp) {
   const probeMaxSurfaces = 3;
   const probeMaxItems = 8;
-  const lp = (window.__lp = { surfaces: [], nreal: 0, items: [], itemSurface: [], itemGroup: [], cands: [], pre: new Map(), found: null, grab: null, menu: null, before: [], baseEditors: [], dialog: null, dialogsBefore: [], baseDialogs: [] });
+  const lp = (window.__lp = { surfaces: [], nreal: 0, items: [], itemSurface: [], itemGroup: [], cands: [], pre: new Map(), found: null, grab: null, menu: null, before: [], baseEditors: [], dialog: null, dialogsBefore: [], baseDialogs: [], zeroEds: new Set(), zeroSigs: new Set() });
   const R = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
   // The parent in the flattened tree: a shadow root's host stands in for the root.
   const up = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
@@ -140,6 +140,41 @@ if (!window.__lp) {
   };
   const near = (r, x, y, slack) => x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack;
   const editorValue = (e) => ('value' in e ? e.value : e.innerText);
+  // The element that has the focus now, through shadow roots.
+  const deepActive = () => {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  };
+  // A focused field that takes text but need not show: the editor of a sheet that is a contenteditable or a text area with
+  // no width, parked at the top-left of the cell. Fields of a dialog and plain controls do not count.
+  const focusedEditable = (a) => {
+    if (!a || a === document.body || a === document.documentElement || !a.isConnected) return false;
+    if (!(a.isContentEditable || (a.matches && a.matches(editorSelector)))) return false;
+    if (a.tagName === 'INPUT' && plainTypes.includes(a.type)) return false;
+    if (a.closest('[role=dialog],[role=alertdialog],[aria-modal=true],dialog')) return false;
+    const cs = getComputedStyle(a);
+    return cs.display !== 'none' && cs.visibility !== 'hidden';
+  };
+  // Whether the rectangle of the element, or of one of its five nearest ancestors, holds the point or is within 40 px of it.
+  const nearChain = (e, x, y) => {
+    let n = e;
+    for (let i = 0; i <= 5 && n && n.nodeType === 1 && n !== document.body && n !== document.documentElement; i++, n = up(n)) {
+      if (near(n.getBoundingClientRect(), x, y, 40)) return true;
+    }
+    return false;
+  };
+  // A field too small to be seen as one (what liveEditor leaves out by size): not one that is only faded or parked.
+  const tinyField = (e) => {
+    const r = e.getBoundingClientRect();
+    return r.width < 20 || r.height < 10;
+  };
+  const zeroSig = (e) => [e.tagName, e.id, e.className && e.className.toString(), e.getAttribute('role'), e.getAttribute('aria-label')].join('|');
+  const zeroKnown = (e) => lp.zeroEds.has(e) || lp.zeroSigs.has(zeroSig(e));
+  const zeroEditor = (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(e) };
+  };
   // Edit fields that are already visible before the probe touches anything (a filter box in a toolbar) are not editors the
   // probe opened, and are never reported as one.
   lp.snapshotEditors = () => {
@@ -165,6 +200,15 @@ if (!window.__lp) {
         best = { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(e) };
       }
     }
+    if (!best) {
+      // A focused field with no size that sits on the surface: an editor that does not show. Only a field that discovery
+      // found by the focus moving to it counts (a focus catcher of the page that happens to be focused does not).
+      const a = deepActive();
+      if (focusedEditable(a) && tinyField(a) && !lp.baseEditors.includes(a) && zeroKnown(a)) {
+        const r = a.getBoundingClientRect();
+        if (r.left >= sr.left && r.left <= sr.right && r.top >= sr.top && r.top <= sr.bottom && onScreen(r)) best = zeroEditor(a);
+      }
+    }
     return best;
   };
 
@@ -183,6 +227,9 @@ if (!window.__lp) {
   lp.gestureStart = (x, y) => {
     lp.pre = new Map();
     lp.found = null;
+    lp.foundZero = false;
+    lp.preActive = deepActive();
+    lp.preRect = lp.preActive ? lp.preActive.getBoundingClientRect() : null;
     for (const e of queryAll(editorSelector)) {
       if (liveEditor(e)) lp.pre.set(e, near(e.getBoundingClientRect(), x, y, 8));
     }
@@ -201,13 +248,47 @@ if (!window.__lp) {
         best = e;
       }
     }
+    lp.foundZero = false;
+    if (!best) {
+      // The focus moved to a field that takes text (or the field that has it moved), whatever its size, and it (or one of its
+      // nearest ancestors) is at the point.
+      const a = deepActive();
+      const moved = a === lp.preActive && lp.preRect && (Math.abs(a.getBoundingClientRect().left - lp.preRect.left) > 2 || Math.abs(a.getBoundingClientRect().top - lp.preRect.top) > 2);
+      if ((a !== lp.preActive || moved) && focusedEditable(a) && tinyField(a) && !lp.baseEditors.includes(a) && nearChain(a, x, y)) {
+        best = a;
+        lp.foundZero = true;
+      }
+    }
     lp.found = best;
     if (!best) return null;
     const r = best.getBoundingClientRect();
-    return { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(best) };
+    return { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(best), zero: lp.foundZero };
+  };
+  // A field found by the focus moving is only a fallback: a gesture that shows a field at the point wins over it. zeroKeep
+  // remembers the field gestureFind found (replacing an earlier one only when asked), zeroAccept makes it the found field once
+  // no gesture has shown one, and remembers it as an editor for lp.editor.
+  lp.zeroReset = () => {
+    lp.zeroKept = null;
+    lp.zeroKeptRect = null;
+  };
+  lp.zeroKeep = (replace) => {
+    if (!lp.found || !lp.foundZero || (lp.zeroKept && !replace)) return false;
+    lp.zeroKept = lp.found;
+    const r = lp.found.getBoundingClientRect();
+    lp.zeroKeptRect = { x: r.left, y: r.top, w: r.width, h: r.height, value: editorValue(lp.found) };
+    return true;
+  };
+  lp.zeroAccept = () => {
+    if (!lp.zeroKept) return null;
+    lp.found = lp.zeroKept;
+    lp.foundZero = true;
+    lp.zeroEds.add(lp.found);
+    lp.zeroSigs.add(zeroSig(lp.found));
+    return lp.zeroKeptRect;
   };
   // Whether the field gestureFind found is still there, at the point (Esc did not take it away: a plain input).
-  lp.foundStays = (x, y) => !!lp.found && lp.found.isConnected && liveEditor(lp.found) && near(lp.found.getBoundingClientRect(), x, y, 8);
+  lp.foundStays = (x, y) =>
+    !!lp.found && lp.found.isConnected && (lp.foundZero ? deepActive() === lp.found : liveEditor(lp.found) && near(lp.found.getBoundingClientRect(), x, y, 8));
 
   // Selects everything in the focused edit field.
   lp.selectAll = () => {

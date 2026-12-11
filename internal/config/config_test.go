@@ -81,3 +81,24 @@ func TestLoadLooksSectionAndViewportMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadRoutesAcceptStringAndMap(t *testing.T) {
+	dir := t.TempDir()
+	yml := filepath.Join(dir, "loupe.yaml")
+	if err := os.WriteFile(yml, []byte("url: http://localhost:8080\nroutes:\n  - /shop/products\n  - path: /x\n    name: ex\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := filepath.Join(dir, "loupe.json")
+	if err := os.WriteFile(js, []byte(`{"url":"http://localhost:8080","routes":["/shop/products",{"path":"/x","name":"ex"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{yml, js} {
+		f, _, err := Load(p)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if len(f.Routes) != 2 || f.Routes[0].Path != "/shop/products" || f.Routes[1].Path != "/x" || f.Routes[1].Name != "ex" {
+			t.Fatalf("%s: routes = %+v", p, f.Routes)
+		}
+	}
+}

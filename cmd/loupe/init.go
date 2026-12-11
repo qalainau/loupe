@@ -618,19 +618,21 @@ func (r *initRunner) stepConfig(appURL string, needLogin bool, loginURL string) 
 	}
 	b.WriteString("all: true\n")
 	b.WriteString("# A full run of a big admin panel takes about a minute; the default limit is 60 s.\n")
-	b.WriteString("timeout_sec: 300\n\n")
+	b.WriteString("timeout_sec: 300\n")
+	b.WriteString("# Tests the editing rules of editable grids and draggable items (Esc cancels, undo works, menus close).\n")
+	b.WriteString("probe: true\n\n")
 	b.WriteString("looks:\n")
 	b.WriteString("  # Viewports, locales and personas come from the adapter's manifest (/_loupe/manifest.json).\n")
 	b.WriteString("  # To change them, set viewports:, locales:, ... here; see the README (Looks checks).\n")
 	fmt.Fprintf(&b, "  baseline: %s\n", initKnownFile)
 	if r.opts.DryRun {
-		r.say(n, title, "would write loupe.yaml (url, all: true, looks.baseline: %s)", initKnownFile)
+		r.say(n, title, "would write loupe.yaml (url, all: true, probe: true, looks.baseline: %s)", initKnownFile)
 		return nil
 	}
 	if err := os.WriteFile(r.path("loupe.yaml"), []byte(b.String()), 0o644); err != nil {
 		return err
 	}
-	r.say(n, title, "wrote loupe.yaml (url, all: true, looks.baseline: %s)", initKnownFile)
+	r.say(n, title, "wrote loupe.yaml (url, all: true, probe: true, looks.baseline: %s)", initKnownFile)
 	return nil
 }
 

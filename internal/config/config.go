@@ -125,6 +125,41 @@ type RouteEntry struct {
 	Steps           []manifest.Step `yaml:"steps" json:"steps"`
 }
 
+// UnmarshalYAML accepts a bare string (the path) or a full mapping.
+func (r *RouteEntry) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var path string
+		if err := n.Decode(&path); err != nil {
+			return err
+		}
+		*r = RouteEntry{Path: path}
+		return nil
+	}
+	type plain RouteEntry
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*r = RouteEntry(p)
+	return nil
+}
+
+// UnmarshalJSON accepts a bare string (the path) or a full object.
+func (r *RouteEntry) UnmarshalJSON(b []byte) error {
+	var path string
+	if err := json.Unmarshal(b, &path); err == nil {
+		*r = RouteEntry{Path: path}
+		return nil
+	}
+	type plain RouteEntry
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*r = RouteEntry(p)
+	return nil
+}
+
 // DefaultNames are checked in order when --config is omitted.
 var DefaultNames = []string{"loupe.yaml", "loupe.yml", "loupe.json"}
 

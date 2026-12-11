@@ -238,6 +238,7 @@ func (p *prober) focus(si int) (probeFrame, bool) {
 type probeEditor struct {
 	X, Y, W, H float64
 	Value      string
+	Zero       bool // found by the focus moving to a field that takes text, not by a field that shows
 }
 
 func (p *prober) editor(si int, near *probeRect) *probeEditor {
@@ -783,11 +784,41 @@ func (p *prober) discoverCells(si int, limit time.Duration) {
 			return true
 		}
 		points++
-		for _, g := range p.gestureOrder(si) {
-			_ = p.call(fmt.Sprintf("__lp.gestureStart(%v, %v)", x, y), nil)
-			p.startAt(g, x, y)
+		// A field that shows is the editor of the cell. When no gesture shows one, the field that took the focus (an editor
+		// that has no size) is: the gesture after which it did, a click only when nothing else did.
+		var zero *probeEditor
+		zeroGesture := ""
+		_ = p.call("__lp.zeroReset()", nil)
+		order := p.gestureOrder(si)
+		for gi := 0; gi <= len(order); gi++ {
+			var g string
 			var ed *probeEditor
-			_ = p.call(fmt.Sprintf("__lp.gestureFind(%v, %v)", x, y), &ed)
+			if gi < len(order) {
+				g = order[gi]
+				_ = p.call(fmt.Sprintf("__lp.gestureStart(%v, %v)", x, y), nil)
+				p.startAt(g, x, y)
+				_ = p.call(fmt.Sprintf("__lp.gestureFind(%v, %v)", x, y), &ed)
+				if ed != nil && ed.Zero {
+					var kept bool
+					_ = p.call(fmt.Sprintf("__lp.zeroKeep(%v)", g != "click"), &kept)
+					if kept {
+						zero, zeroGesture = ed, g
+					}
+					p.key("Escape")
+					p.sleep(120)
+					continue
+				}
+			} else {
+				if zero == nil {
+					break
+				}
+				g = zeroGesture
+				_ = p.call("__lp.zeroAccept()", &ed)
+				if ed == nil {
+					break
+				}
+				ed.Zero = true
+			}
 			if ed == nil {
 				if g == "dblclick" {
 					p.key("Escape") // a double click may have opened a dialog

@@ -23,6 +23,7 @@
   #formwrap { width: 400px; }
   #formwrap [role=row] { display: block; margin: 0 0 4px; }
   #formwrap input { width: 240px; height: 28px; box-sizing: border-box; font: 14px sans-serif; }
+  #zed { position: absolute; left: -9999px; top: 0; width: 0; height: 18px; overflow: hidden; white-space: pre; outline: none; font: 14px sans-serif; }
   #blank { height: 120px; }
   .dt { border-collapse: collapse; width: 480px; }
   .dt td, .dt th { border: 1px solid #bbb; height: 36px; padding: 0 8px; text-align: left; font-size: 14px; }
@@ -67,6 +68,12 @@
     <div class="col" id="colA"><div class="card">Card A1</div><div class="card">Card A2</div><div class="card">Card A3</div></div>
     <div class="col" id="colB"><div class="card">Card B1</div><div class="card">Card B2</div></div>
   </div>
+</div>
+
+<!-- A sheet whose editor is a contenteditable with no width that moves to the cell's top-left while editing (?only=zero). The text is drawn on the canvas. -->
+<div class="wrap" id="zerowrap" data-sec="zero">
+  <canvas id="zgrid" width="640" height="200" tabindex="0" aria-label="Zero-width sheet"></canvas>
+  <div id="zed" contenteditable="true" aria-label="Cell input"></div>
 </div>
 
 <div id="blank"></div>
@@ -560,6 +567,99 @@
     });
     col.insertBefore(card, before || null);
   });
+})();
+</script>
+<script>
+// A sheet whose editor has no width: a contenteditable that sits at the top-left of the cell while editing, takes the typed
+// text and shows nothing itself; the text is drawn on the canvas (?only=zero).
+(() => {
+  const cv = document.getElementById('zgrid');
+  const ed = document.getElementById('zed');
+  if (!cv || !ed) return;
+  const g = cv.getContext('2d');
+  const CW = 160, CH = 40;
+  const data = [['Apple', '3', '120', 'fresh'], ['Pear', '5', '90', 'ripe'], ['Plum', '8', '60', 'sweet'], ['Fig', '2', '300', 'dried'], ['Lime', '9', '45', 'sour']];
+  let sel = { r: 0, c: 0 };
+  let editing = false;
+  const undo = [];
+  const draw = () => {
+    g.clearRect(0, 0, cv.width, cv.height);
+    g.font = '14px sans-serif';
+    g.textBaseline = 'middle';
+    for (let r = 0; r < data.length; r++) {
+      for (let c = 0; c < 4; c++) {
+        g.strokeStyle = '#bbb';
+        g.strokeRect(c * CW + 0.5, r * CH + 0.5, CW, CH);
+        g.fillStyle = '#111';
+        const text = editing && r === sel.r && c === sel.c ? ed.innerText : data[r][c];
+        g.fillText(text, c * CW + 10, r * CH + CH / 2);
+      }
+    }
+    g.strokeStyle = '#36c';
+    g.strokeRect(sel.c * CW + 1, sel.r * CH + 1, CW - 2, CH - 2);
+  };
+  const park = () => {
+    editing = false;
+    ed.style.left = '-9999px';
+    ed.textContent = '';
+    cv.focus({ preventScroll: true });
+    draw();
+  };
+  const start = (text) => {
+    editing = true;
+    ed.style.left = sel.c * CW + 'px';
+    ed.style.top = sel.r * CH + 'px';
+    ed.textContent = text === undefined ? data[sel.r][sel.c] : text;
+    ed.focus({ preventScroll: true });
+    getSelection().selectAllChildren(ed);
+    getSelection().collapseToEnd();
+    draw();
+  };
+  const commit = () => {
+    undo.push({ r: sel.r, c: sel.c, old: data[sel.r][sel.c] });
+    data[sel.r][sel.c] = ed.innerText;
+    park();
+  };
+  const move = (dc) => {
+    sel = { r: sel.r, c: Math.max(0, Math.min(3, sel.c + dc)) };
+    draw();
+  };
+  cv.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (editing) commit();
+    sel = { r: Math.min(data.length - 1, Math.floor(e.offsetY / CH)), c: Math.min(3, Math.floor(e.offsetX / CW)) };
+    cv.focus({ preventScroll: true });
+    draw();
+  });
+  cv.addEventListener('dblclick', () => start());
+  ed.addEventListener('input', draw);
+  document.addEventListener('mousedown', (e) => {
+    if (editing && e.target !== cv && e.target !== ed) commit();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (editing && e.target === ed) {
+      if (e.key === 'Escape') { e.preventDefault(); park(); }
+      else if (e.key === 'Enter' && e.keyCode === 13) { e.preventDefault(); commit(); }
+      else if (e.key === 'Tab') { e.preventDefault(); commit(); move(1); }
+      return;
+    }
+    if (e.target !== cv) return;
+    if (e.key === 'F2' || e.key === 'Enter') { e.preventDefault(); start(); }
+    else if (e.key === 'Delete') { undo.push({ r: sel.r, c: sel.c, old: data[sel.r][sel.c] }); data[sel.r][sel.c] = ''; draw(); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); start(e.key); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      const u = undo.pop();
+      if (u) { data[u.r][u.c] = u.old; draw(); }
+    }
+    else if (e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      sel = { r: Math.max(0, Math.min(data.length - 1, sel.r + (e.key === 'ArrowDown') - (e.key === 'ArrowUp'))), c: Math.max(0, Math.min(3, sel.c + (e.key === 'ArrowRight') - (e.key === 'ArrowLeft'))) };
+      draw();
+    }
+  });
+  draw();
 })();
 </script>
 </body>

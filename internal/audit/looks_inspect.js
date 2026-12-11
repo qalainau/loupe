@@ -160,6 +160,7 @@
 
   // clipped / offscreen
   if (on('clipped') || on('offscreen')) {
+    const clippedBoxes = [];
     for (const element of scoped) {
       if (element.closest(excluded) || !visible(element) || inkless(element)) continue;
       const style = getComputedStyle(element);
@@ -170,11 +171,23 @@
       if (on('clipped') && clipped(facts)) {
         const contentLeft = box.left + element.clientLeft;
         Object.assign(facts, textEdges(element), { contentLeft, contentRight: contentLeft + element.clientWidth });
-        if (clipped(facts)) add('clipped', element, `scrollWidth ${element.scrollWidth} > ${element.clientWidth}`);
+        if (clipped(facts)) clippedBoxes.push({ element, box, detail: `scrollWidth ${element.scrollWidth} > ${element.clientWidth}` });
       }
       if (on('offscreen') && params.narrow && element.matches('button, a, [role="button"]') && offscreen({ left: box.left, right: box.right, width: innerWidth, scrollable: scrollContainer(element) })) {
         add('offscreen', element, `left ${Math.round(box.left)}, right ${Math.round(box.right)} > ${innerWidth}`);
       }
+    }
+    // Clipped boxes nest: the box that cuts its own text is the finding, not the larger boxes around it that only grow with
+    // it. A frame of the page (body or one of its first three levels, nearly as wide as the window) that spills sideways is
+    // the page-level horizontal scroll check's business.
+    const pageFrame = (element, box) => {
+      let depth = 0;
+      for (let node = element; node && node !== document.body; node = node.parentElement) depth++;
+      return depth <= 3 && box.width >= innerWidth * 0.9;
+    };
+    for (const entry of clippedBoxes) {
+      if (pageFrame(entry.element, entry.box) || clippedBoxes.some((other) => other !== entry && entry.element.contains(other.element))) continue;
+      add('clipped', entry.element, entry.detail);
     }
   }
 
@@ -355,7 +368,7 @@
     }
   }
 
-  // lang + keys: locale variants only
+  // lang: locale variants only
   if (params.locale) {
     const normalLang = (value) => String(value ?? '').toLowerCase().replace(/_/g, '-');
     if (on('lang')) {
@@ -364,6 +377,9 @@
         found.push({ check: 'lang', kind: 'html.', sample: `html ${JSON.stringify(htmlLang)}`, detail: `<html lang> is "${htmlLang}", not ${params.lang}` });
       }
     }
+  }
+  // keys: every run, the default language and locale variants alike
+  {
     if (on('keys')) {
       const skipSelector = 'code, kbd, samp, pre, script, style, noscript, textarea, [class*="source-code"]';
       const looksLikeFile = /\.(php|js|cjs|mjs|css|json|html|csv|tsv|xlsx?|docx?|pptx?|zip|png|jpe?g|gif|svg|webp|md|txt|pdf|xml|ya?ml|blade|vue|ts)$/i;

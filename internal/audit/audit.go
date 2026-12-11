@@ -1868,6 +1868,13 @@ func captureShot(ctx context.Context, browser *cdp.Browser, spec ShotSpec, opts 
 	_ = json.Unmarshal(evalRes, &evalWrap)
 	var audit DOMAudit
 	_ = json.Unmarshal([]byte(evalWrap.Result.Value), &audit)
+	audit = settleEmptyPage(audit, spec.ExpectStatus, func() (DOMAudit, bool) {
+		r, err := callT(ctx, cl, "Runtime.evaluate", map[string]any{"expression": auditExpression(opts), "returnByValue": true}, callTimeout)
+		if err != nil {
+			return DOMAudit{}, false
+		}
+		return decodeAudit(r)
+	})
 	if spec.ExpectStatus != 0 {
 		audit.NavigationStatus = initialStatus
 	}
