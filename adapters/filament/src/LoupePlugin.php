@@ -24,6 +24,8 @@ class LoupePlugin implements Plugin
     /** @var array<int, string> */
     protected array $locales = [];
 
+    protected ?string $localeParam = null;
+
     protected bool $rtlSupported = false;
 
     protected bool $sampleFirstRecord = true;
@@ -83,6 +85,17 @@ class LoupePlugin implements Plugin
         return $this;
     }
 
+    /**
+     * Query parameter that selects the locale (e.g. 'lang' for ?lang=de). Without a locale() list, the locales are
+     * then derived from the app's own translations.
+     */
+    public function localeParam(?string $param): static
+    {
+        $this->localeParam = $param;
+
+        return $this;
+    }
+
     public function rtl(bool $supported = true): static
     {
         $this->rtlSupported = $supported;
@@ -124,6 +137,7 @@ class LoupePlugin implements Plugin
                     locales: $plugin->getLocales(),
                     rtlSupported: $plugin->isRtlSupported(),
                     sampleFirstRecord: $plugin->shouldSampleFirstRecord(),
+                    localeParam: $plugin->getLocaleParam(),
                 ))->build();
 
                 return response()->json($manifest);
@@ -152,6 +166,11 @@ class LoupePlugin implements Plugin
     public function getLocales(): array
     {
         return $this->locales;
+    }
+
+    public function getLocaleParam(): ?string
+    {
+        return $this->localeParam;
     }
 
     public function isRtlSupported(): bool

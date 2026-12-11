@@ -21,6 +21,7 @@ class ManifestBuilder
         protected array $locales = [],
         protected bool $rtlSupported = false,
         protected bool $sampleFirstRecord = true,
+        protected ?string $localeParam = null,
     ) {}
 
     /**
@@ -168,8 +169,9 @@ class ManifestBuilder
             'skipped_routes' => $skipped,
         ];
 
-        if ($this->locales !== []) {
-            $manifest['locales'] = $this->locales;
+        $locales = $this->effectiveLocales();
+        if ($locales !== []) {
+            $manifest['locales'] = $locales;
         }
         $manifest['looks'] = $this->looksDefaults();
         if ($this->personas !== []) {
@@ -193,6 +195,17 @@ class ManifestBuilder
             'contrast' => ['exclude' => ['.fi-ta-placeholder']],
             // Page and section descriptions are explanatory text the cjk-space check also reads.
             'text_selectors' => 'p, h1, h2, h3, h4, h5, h6, li, .prose, .fi-section-description, .fi-header-subheading',
+            // The variants warp's looks tool shoots, so the default run covers them (used only when loupe.yaml has no
+            // `viewports:`; Loupe adds an RTL one itself when rtl_supported). desktop 1280 is where the recolor contrast
+            // passes and desktop_locales run; a11y runs the motion checks under reduced motion.
+            'viewports' => [
+                ['name' => 'light', 'width' => 1440, 'height' => 900],
+                ['name' => 'dark', 'width' => 1440, 'height' => 900, 'dark' => true],
+                ['name' => 'mobile', 'width' => 390, 'height' => 844, 'mobile' => true],
+                ['name' => 'desktop', 'width' => 1280, 'height' => 800],
+                ['name' => 'a11y', 'width' => 1366, 'height' => 900, 'media' => ['prefers-reduced-motion' => 'reduce']],
+            ],
+            'locale_viewport' => 'mobile',
         ];
 
         // Palest primary-on-primary contrast depends on the palette: a chip with primary text on a light primary background
@@ -210,9 +223,15 @@ class ManifestBuilder
             $looks['modals'] = $modals;
         }
 
-        // A language switch is the only reliable sign that ?lang= selects a locale.
-        if ($this->panel->hasPlugin('language-switch')) {
-            $looks['locale_param'] = 'lang';
+        // An explicit localeParam() wins; otherwise a language switch is the only reliable sign that ?lang= selects a locale.
+        $localeParam = $this->localeParam();
+        if ($localeParam !== null) {
+            $looks['locale_param'] = $localeParam;
+        }
+
+        $desktopLocales = array_values(array_intersect(['de', 'fr'], $this->effectiveLocales()));
+        if ($desktopLocales !== []) {
+            $looks['desktop_locales'] = $desktopLocales;
         }
 
         if (method_exists($this->panel, 'hasSpaMode') && $this->panel->hasSpaMode()) {
@@ -229,6 +248,63 @@ class ManifestBuilder
         }
 
         return $looks;
+    }
+
+    /** The query parameter that selects a locale, or null when there is no known way to switch it. */
+    protected function localeParam(): ?string
+    {
+        if ($this->localeParam !== null && $this->localeParam !== '') {
+            return $this->localeParam;
+        }
+
+        return $this->panel->hasPlugin('language-switch') ? 'lang' : null;
+    }
+
+    /**
+     * The locales to shoot: the explicit list, or (only when a locale param is known) the app's own translations.
+     *
+     * @return array<int, string>
+     */
+    protected function effectiveLocales(): array
+    {
+        if ($this->locales !== [] || $this->localeParam() === null) {
+            return $this->locales;
+        }
+
+        $locales = [];
+        $appLocale = $this->appLocale();
+        if ($appLocale !== null && $appLocale !== '') {
+            $locales[] = $appLocale;
+        }
+
+        $found = [];
+        $dir = $this->langPath();
+        if ($dir !== null && is_dir($dir)) {
+            foreach (scandir($dir) ?: [] as $entry) {
+                $code = is_dir($dir . DIRECTORY_SEPARATOR . $entry) ? $entry : (str_ends_with($entry, '.json') ? substr($entry, 0, -5) : null);
+                if ($code !== null && $code !== 'vendor' && preg_match('/^[a-z]{2,3}(_[A-Z]{2}|_[A-Za-z]{4})?$/', $code) === 1) {
+                    $found[] = $code;
+                }
+            }
+        }
+        sort($found);
+
+        return array_values(array_unique(array_merge($locales, $found)));
+    }
+
+    protected function appLocale(): ?string
+    {
+        if (! function_exists('config')) {
+            return null;
+        }
+        $locale = config('app.locale');
+
+        return is_string($locale) ? $locale : null;
+    }
+
+    protected function langPath(): ?string
+    {
+        return function_exists('lang_path') ? lang_path() : null;
     }
 
     /**
@@ -278,13 +354,14 @@ class ManifestBuilder
      */
     protected function vendorTexts(): array
     {
-        if (array_intersect($this->locales, VendorTexts::LOCALES) === []) {
+        $locales = $this->effectiveLocales();
+        if (array_intersect($locales, VendorTexts::LOCALES) === []) {
             return [];
         }
         try {
             $vendorDir = function_exists('base_path') ? base_path('vendor') : dirname((string) (new \ReflectionClass(Panel::class))->getFileName(), 4);
 
-            return VendorTexts::collect($vendorDir, $this->locales);
+            return VendorTexts::collect($vendorDir, $locales);
         } catch (Throwable) {
             return [];
         }

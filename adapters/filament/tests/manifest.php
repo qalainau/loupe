@@ -44,6 +44,9 @@ namespace Filament {
 
             public ?string $tenantSlug = null;
 
+            /** @var array<int, string> */
+            public array $plugins = [];
+
             /** @param array<int, class-string> $pages @param array<int, class-string> $resources */
             public function __construct(public string $path = 'admin', public array $pages = [], public array $resources = []) {}
 
@@ -84,7 +87,7 @@ namespace Filament {
 
             public function hasPlugin(string $id): bool
             {
-                return false;
+                return in_array($id, $this->plugins, true);
             }
         }
     }
@@ -223,6 +226,20 @@ namespace Fake {
         public mixed $user = null;
 
         public ?Model $record = null;
+
+        public ?string $fakeAppLocale = null;
+
+        public ?string $fakeLangPath = null;
+
+        protected function appLocale(): ?string
+        {
+            return $this->fakeAppLocale;
+        }
+
+        protected function langPath(): ?string
+        {
+            return $this->fakeLangPath;
+        }
 
         protected function assetsHash(): string
         {
@@ -400,6 +417,47 @@ namespace {
     check(! isset($none->build()['looks']['contrast']['recolor']), 'no Color class: no recolor is emitted');
     $none->colorClass = Filament\Support\Colors\Color::class;
     check(count($none->build()['looks']['contrast']['recolor']) === 2, 'the Color class is looked up through colorClass()');
+
+    // looks.viewports: the variants warp's looks tool shoots, plus the viewport the locale pass uses.
+    check(array_column($looks['viewports'], 'name') === ['light', 'dark', 'mobile', 'desktop', 'a11y'], 'default viewports are emitted');
+    check($looks['viewports'][1]['dark'] === true && $looks['viewports'][2]['mobile'] === true && $looks['viewports'][2]['width'] === 390, 'dark and mobile flags are set');
+    check($looks['viewports'][3]['width'] === 1280 && $looks['viewports'][4]['media'] === ['prefers-reduced-motion' => 'reduce'], 'desktop is 1280 and a11y reduces motion');
+    check($looks['locale_viewport'] === 'mobile', 'locale_viewport is mobile');
+
+    // Locales: derived from lang_path() only when a locale param is known; explicit locales win.
+    $lang = sys_get_temp_dir() . '/loupe-lang-' . getmypid();
+    @mkdir($lang . '/ja', 0777, true);
+    @mkdir($lang . '/de', 0777, true);
+    @mkdir($lang . '/vendor', 0777, true);
+    @mkdir($lang . '/not_a_locale', 0777, true);
+    @mkdir($lang . '/pt_BR', 0777, true);
+    touch($lang . '/fr.json');
+    touch($lang . '/de.json');
+    touch($lang . '/readme.txt');
+    $plain = new Panel('admin');
+    $derive = function (Panel $panel, array $locales = [], ?string $param = null) use ($lang): TestBuilder {
+        $b = new TestBuilder($panel, locales: $locales, localeParam: $param);
+        $b->fakeAppLocale = 'en';
+        $b->fakeLangPath = $lang;
+
+        return $b;
+    };
+    $m = $derive($plain)->build();
+    check(! isset($m['locales']) && ! isset($m['looks']['locale_param']) && ! isset($m['looks']['desktop_locales']), 'no locale param: no locales, no locale_param, no desktop_locales');
+    $m = $derive($plain, [], 'lang')->build();
+    check($m['looks']['locale_param'] === 'lang', 'localeParam() emits looks.locale_param');
+    check($m['locales'] === ['en', 'de', 'fr', 'ja', 'pt_BR'], 'locales derive from the app locale first, then the sorted lang dir entries');
+    check($m['looks']['desktop_locales'] === ['de', 'fr'], 'desktop_locales is de and fr intersected with the locales');
+    $switchPanel = new Panel('admin');
+    $switchPanel->plugins = ['language-switch'];
+    $m = $derive($switchPanel)->build();
+    check($m['looks']['locale_param'] === 'lang' && $m['locales'][0] === 'en' && count($m['locales']) === 5, 'a language-switch plugin keeps locale_param and enables the derived locales');
+    $m = $derive($plain, ['ja', 'fr'], 'locale')->build();
+    check($m['locales'] === ['ja', 'fr'] && $m['looks']['locale_param'] === 'locale', 'explicit locales win and a custom param is used');
+    check($m['looks']['desktop_locales'] === ['fr'], 'desktop_locales only keeps effective locales');
+    $m = $derive($plain, ['ja'], 'lang')->build();
+    check(! isset($m['looks']['desktop_locales']), 'desktop_locales is omitted when the intersection is empty');
+    system('rm -rf ' . escapeshellarg($lang));
 
     echo "FILAMENT_MANIFEST_OK\n";
 }
