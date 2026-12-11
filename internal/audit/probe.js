@@ -185,7 +185,12 @@ if (!window.__lp) {
   lp.findMenu = () => {
     const fresh = (sel) => Array.from(document.querySelectorAll(sel)).find((e) => shown(e) && !lp.before.includes(e));
     lp.menu = fresh('[role=menu]') || fresh('[role=dialog],[role=listbox]') || null;
-    return lp.menu ? { label: label(lp.menu) } : null;
+    if (!lp.menu) return null;
+    const r = lp.menu.getBoundingClientRect();
+    const text = clean(lp.menu.getAttribute('aria-label') || lp.menu.textContent, 40);
+    const cls = typeof lp.menu.className === 'string' ? lp.menu.className.split(' ')[0] : '';
+    const name = (lp.menu.getAttribute('role') || lp.menu.tagName.toLowerCase()) + (cls ? '.' + cls : '');
+    return { label: name + (text ? ' "' + text + '"' : ' (empty, ' + Math.round(r.width) + 'x' + Math.round(r.height) + ')') };
   };
   lp.menuState = () => {
     const a = document.activeElement;

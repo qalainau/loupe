@@ -121,7 +121,7 @@ func TestProbeFlagsEachBrokenEditingRule(t *testing.T) {
 		{"?bug=drag-commits", false, []string{"drag cancel"}, dragDetail},
 		{"?bug=drag-commits-late", false, []string{"drag cancel"}, dragDetail},
 		{"?bug=drag-commits&drag=live", false, []string{"drag cancel"}, dragDetail},
-		{"?bug=menu-stuck", false, []string{"context menu"}, "menu stayed open after Esc"},
+		{"?bug=menu-stuck", false, []string{"context menu"}, "stayed open after Esc"},
 		{"?bug=undo-broken", true, []string{"commit and undo", "delete and undo"}, "undo did not restore after Delete:"},
 		{"?bug=throws", false, []string{"script exception"}, "script exception during"},
 		{"?bug=ime-enter-commits", false, []string{"ime confirm"}, "the Enter that confirms an IME conversion committed the cell"},

@@ -750,7 +750,7 @@ func (p *prober) contextMenu(target string, it *probeItem, c *probeCell) {
 	failed := false
 	if st.Open {
 		failed = true
-		p.add(target, check, "FAIL", "menu stayed open after Esc")
+		p.add(target, check, "FAIL", menu.Label+" stayed open after Esc")
 		p.key("Escape")
 		p.sleep(100)
 	} else if st.Active == "body" {
