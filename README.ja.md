@@ -96,8 +96,8 @@ loupe check --url https://example.com --read-only --baseline .loupe/before --fai
 # クライアント提出用の単一 HTML 検収レポートを生成（PDF 印刷対応・--base で差分画像も同梱）
 loupe report --in .loupe/latest --base .loupe/before --out acceptance-report.html
 
-# プロジェクト用の loupe.yaml とサンプルテストを生成
-loupe init
+# プロジェクト用の loupe.yaml だけを生成（アダプタ導入・初回実行まで行うときは `loupe init --install`）
+loupe init --sample
 
 # AI エージェント（Claude Code / Codex / Antigravity）向け stdio MCP サーバーを起動
 loupe mcp

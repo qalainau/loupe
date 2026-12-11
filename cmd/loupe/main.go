@@ -112,7 +112,7 @@ Commands:
   mutate    Measure which interaction scenarios detect injected browser faults
   minimize  Reduce a failing route to a verified replayable YAML
   validate  Validate configuration before capture
-  init    Create a starter loupe.yaml config file in the current directory
+  init    Set up Loupe in this project: adapter, loupe.yaml, first looks baseline (--sample: only a starter loupe.yaml)
   check   Capture routes (or multi-site targets:) in parallel, run DOM audits, and render a Contact Sheet PNG
   watch   Periodically patrol one or more servers and alert via Webhook / OS notification on issues
   diff    Compare two capture directories and render a red-highlighted diff sheet
@@ -158,28 +158,20 @@ func runValidate(args []string) error {
 	return err
 }
 
-func runInit(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	var (
-		path  string
-		force bool
-	)
-	fs.StringVar(&path, "out", "loupe.yaml", "Config file path")
-	fs.BoolVar(&force, "force", false, "Overwrite existing file")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+func runCheck(args []string) error {
+	_, code, err := runCheckCode(args)
+	if err != nil {
 		return err
 	}
-	if err := config.WriteSample(path, force); err != nil {
-		return err
+	if code != 0 {
+		os.Exit(code)
 	}
-	fmt.Printf("Created %s\n", path)
 	return nil
 }
 
-func runCheck(args []string) error {
+// runCheckCode runs `loupe check`. It returns the report (nil in targets mode) and the exit code the command should
+// end with: 2 when the run failed, 0 otherwise.
+func runCheckCode(args []string) (*audit.Report, int, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	var (
 		opts        audit.Options
@@ -236,16 +228,17 @@ func runCheck(args []string) error {
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return nil, 0, nil
 		}
-		return err
+		return nil, 0, err
 	}
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
+	config.LoadEnvFile(".env.loupe")
 	cfg, loadedPath, err := config.Load(configPath)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return nil, 0, fmt.Errorf("load config: %w", err)
 	}
 	cfg.ApplyToOptions(&opts, setFlags)
 	opts.ReuseBrowser = !fresh
@@ -268,12 +261,12 @@ func runCheck(args []string) error {
 	if cfg != nil && len(cfg.Targets) > 0 && !setFlags["url"] {
 		for _, flagName := range []string{"routes", "header", "cookie", "baseline", "fail-on-diff"} {
 			if setFlags[flagName] {
-				return fmt.Errorf("--%s is unsupported with targets: use --url to check one site, or configure routes and credentials per target", flagName)
+				return nil, 0, fmt.Errorf("--%s is unsupported with targets: use --url to check one site, or configure routes and credentials per target", flagName)
 			}
 		}
 		resolved := cfg.BuildTargets(opts, setFlags)
 		if len(resolved) == 0 {
-			return errors.New("targets is configured in config file, but no target has a url")
+			return nil, 0, errors.New("targets is configured in config file, but no target has a url")
 		}
 		targets := make([]watch.Target, 0, len(resolved))
 		for _, rt := range resolved {
@@ -291,16 +284,16 @@ func runCheck(args []string) error {
 			fmt.Print(sweepSummary(sweep))
 		}
 		if sweep.Summary.Fail > 0 || sweep.Summary.Error > 0 {
-			os.Exit(2)
+			return nil, 2, nil
 		}
-		return nil
+		return nil, 0, nil
 	}
 
 	if setFlags["fail-on-diff"] && failOnDiff > 0 && baselineDir == "" {
-		return errors.New("--fail-on-diff requires --baseline")
+		return nil, 0, errors.New("--fail-on-diff requires --baseline")
 	}
 	if opts.BaseURL == "" {
-		return errors.New("--url is required (or set url / targets in loupe.yaml)")
+		return nil, 0, errors.New("--url is required (or set url / targets in loupe.yaml); run \"loupe init\" in your project folder to set it up")
 	}
 	if routes != "" {
 		for _, r := range strings.Split(routes, ",") {
@@ -329,7 +322,7 @@ func runCheck(args []string) error {
 	opts.ReuseBrowser = !fresh
 	rep, err := audit.Run(context.Background(), opts)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	diffExceeded := false
 	if baselineDir != "" {
@@ -339,7 +332,7 @@ func runCheck(args []string) error {
 		}
 		drep, derr := audit.DiffDirs(baselineDir, opts.OutDir, opts.OutDir+"-diff", thresh)
 		if derr != nil {
-			return fmt.Errorf("baseline diff: %w", derr)
+			return nil, 0, fmt.Errorf("baseline diff: %w", derr)
 		}
 		rep.VisualDiff = drep
 		diffExceeded = drep.FailsAt(failOnDiff)
@@ -354,9 +347,9 @@ func runCheck(args []string) error {
 		fmt.Fprintln(os.Stderr, "loupe:", rep.Incomplete)
 	}
 	if rep.Summary.Fail > 0 || rep.Incomplete != "" || diffExceeded {
-		os.Exit(2)
+		return rep, 2, nil
 	}
-	return nil
+	return rep, 0, nil
 }
 
 func runWatch(args []string) error {

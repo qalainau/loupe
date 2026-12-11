@@ -7,6 +7,11 @@ description: Fast AI-first visual testing and browser verification using Loupe (
 
 Loupe drives local Chrome/Chromium directly over CDP in parallel, runs deterministic DOM/runtime checks, and combines all screenshots into a single **Contact Sheet PNG** so you can visually inspect an entire app in one image read.
 
+## Set up a project
+
+Run `loupe init --install` in the project folder with the app running. It installs the adapter, writes `loupe.yaml`, records the current looks findings in `loupe-known.json` and adds a Loupe section to `AGENTS.md`.
+Login apps: `LOUPE_EMAIL=… LOUPE_PASSWORD=… loupe init --install` (stored in `.env.loupe`, never in `loupe.yaml`). `--dry-run` shows the plan.
+
 ## Standard AI Visual Verification Loop
 
 1. **Capture baseline before UI edits (optional, for regression diffs):**
@@ -18,7 +23,7 @@ Loupe drives local Chrome/Chromium directly over CDP in parallel, runs determini
    ```bash
    loupe check --url http://localhost:8000/admin --out .loupe/after
    ```
-   - If a `loupe.yaml` exists in the project root, `loupe check` reads it automatically (`loupe init` creates a starter file).
+   - If a `loupe.yaml` exists in the project root, `loupe check` reads it automatically (`loupe init --sample` creates a starter file).
    - If the app exposes `GET {prefix}/_loupe/manifest.json` (e.g. Asaka's `panel.WithLoupe(...)`), Loupe automatically switches to **manifest mode** and verifies Inertia component names, expected columns/fields, personas, and `Server-Timing`.
 4. **Inspect the output in ONE turn:**
    - Read `.loupe/after/report.json` (`loupe check` prints a short summary to stdout; add `--json` for the full report) for `FAIL` / `WARN` items (JS exceptions, HTTP >=400, horizontal overflow, broken images, clipped interactive elements, untranslated keys, missing Inertia columns/fields).

@@ -6,6 +6,21 @@ AI-first visual testing CLI and MCP server for web apps and admin panels (Larave
 
 Single Go binary — no Node.js or Playwright install required. Loupe drives your local Chrome/Chromium directly over CDP to capture multiple routes and viewports in parallel, run deterministic DOM/layout audits, and synthesize a single **Contact Sheet PNG** so coding agents can visually inspect an entire app in one image read.
 
+## Quick start
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qalainau/loupe/main/install.sh | sh
+cd your-app          # start the app in another terminal first
+loupe init --install
+```
+
+`loupe init` detects the framework, installs the adapter (`--install`; Filament and Laravel), writes `loupe.yaml` and `.gitignore` entries, then runs every page once:
+
+- Login credentials go to `.env.loupe` (mode 0600, git-ignored), never into `loupe.yaml`: `LOUPE_EMAIL=… LOUPE_PASSWORD=… loupe init --install`.
+- Existing looks findings are recorded in `loupe-known.json`; from then on `loupe check` fails only on new ones.
+- A short Loupe section is added to `AGENTS.md` / `CLAUDE.md`, so your AI agent runs `loupe check` after UI changes.
+- It is safe to run again; `--dry-run` shows the plan, `--ci` also writes a GitHub Actions workflow. `loupe init --sample` only writes a starter `loupe.yaml`.
+
 ## Who Is It For? (Supported FE / BE)
 
 **Works with any web app served over HTTP / HTTPS — no SDK or framework lock-in.**
