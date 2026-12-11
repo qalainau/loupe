@@ -155,6 +155,9 @@ func checkInputs(ctx context.Context, browser *cdp.Browser, cl *cdp.Client, opts
 	if d := notes.detail(); d != "" {
 		add("page", "offline replay", "NOTE", d)
 	}
+	if d := notes.typedDetail(); d != "" {
+		add("page", "offline replay", "NOTE", d)
+	}
 	if err != nil {
 		status := "WARN"
 		if errors.Is(err, errInputException) {

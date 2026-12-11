@@ -33,6 +33,7 @@ func cloneResources(resources map[string]replayResource) map[string]replayResour
 type replayNotes struct {
 	mu      sync.Mutex
 	blocked map[string]int
+	typed   int // uncaught fetch failures after a typed character: the page asked the network, which the replay cuts on purpose
 }
 
 type replayNotesKey struct{}
@@ -44,6 +45,23 @@ func (n *replayNotes) add(s string) {
 		n.blocked = map[string]int{}
 	}
 	n.blocked[s]++
+}
+
+func (n *replayNotes) addTyped() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.typed++
+}
+
+// typedDetail reports requests the page made in response to typing. The replay is offline by design, so their
+// failure says nothing about the app: it is a note, and the input checks keep their results.
+func (n *replayNotes) typedDetail() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.typed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("typing made the page request the network %d time(s); the offline replay blocks these, so what they return is not checked", n.typed)
 }
 
 func (n *replayNotes) detail() string {
@@ -128,9 +146,15 @@ func withInputReplay(ctx context.Context, browser *cdp.Browser, source *cdp.Clie
 					default:
 					}
 				case "Runtime.exceptionThrown":
-					if editing.Load() && !strings.Contains(string(ev.Params), "Failed to fetch") && !strings.Contains(string(ev.Params), "NetworkError when attempting to fetch") {
+					fetchFailed := strings.Contains(string(ev.Params), "Failed to fetch") || strings.Contains(string(ev.Params), "NetworkError when attempting to fetch")
+					notes := replayNotesFrom(ctx)
+					switch {
+					case editing.Load() && !fetchFailed:
 						exception.Store(true)
-					} else {
+					case editing.Load() && notes != nil:
+						// A live search or autosave awaited a request the replay blocked. Loupe caused it; do not warn.
+						notes.addTyped()
+					default:
 						warn("script exception during offline replay")
 					}
 				case "Fetch.requestPaused":
