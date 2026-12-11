@@ -529,6 +529,9 @@ func finalizeLooks(p *looksPlan, shots []ShotResult) (map[string]LooksTotal, []s
 		baseline[key] = n
 	}
 	var notes []string
+	if p.recolorNeedsScope() {
+		notes = append(notes, "looks: contrast.recolor was skipped because looks.scope is not set (a recolor pass checks your own elements under other palettes)")
+	}
 	over := map[string]bool{}
 	if p.update {
 		if err := writeLooksBaseline(p.baselinePath, looksMergeBaseline(unified, counts, ran)); err != nil {

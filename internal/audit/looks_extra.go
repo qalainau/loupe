@@ -137,9 +137,14 @@ func (p *looksPlan) contrastApplies(spec ShotSpec) bool {
 	return spec.Modal == "" || spec.Dark
 }
 
-// recolorPalettes are the usable contrast.recolor palettes (a name and vars).
+// recolorPalettes are the usable contrast.recolor palettes (a name and vars). A recolor pass checks a plugin's own
+// elements under other palettes, so it needs looks.scope: over the whole page it would count the framework's own
+// primary buttons, which the app's palette choice already covers.
 func (p *looksPlan) recolorPalettes() []manifest.LooksRecolor {
 	var out []manifest.LooksRecolor
+	if p.recolorNeedsScope() {
+		return nil
+	}
 	if c := p.cfg.Contrast; c != nil {
 		for _, r := range c.Recolor {
 			if r.Name != "" && len(r.Vars) > 0 {
@@ -148,6 +153,12 @@ func (p *looksPlan) recolorPalettes() []manifest.LooksRecolor {
 		}
 	}
 	return out
+}
+
+// recolorNeedsScope is true when recolor palettes are configured but looks.scope is not.
+func (p *looksPlan) recolorNeedsScope() bool {
+	c := p.cfg.Contrast
+	return c != nil && len(c.Recolor) > 0 && (p.scope == "" || p.scope == "body")
 }
 
 // recolorsFor are the palettes whose extra contrast pass runs on a shot: desktop, no modal.
