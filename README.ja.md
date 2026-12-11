@@ -210,6 +210,9 @@ looks:
   desktop_locales: [de, fr]    # "desktop" という名前のビューポートでも流す
   dark_class: dark             # 任意。ダークのバリアントで <html> に付くクラス
   baseline: looks-known.json
+  viewports:                   # トップレベルの `viewports:` と同じ形。loupe.yaml に `viewports:` がないときだけ使う（Filament アダプターが出す）
+    - {name: desktop, width: 1440, height: 900}
+    - {name: narrow, width: 390, height: 844, mobile: true}
   vendor_texts:                # フレームワーク自身の訳。cjk-space はこの文と全体が一致するブロックを見ない
     ja: [':label 作成']        # `:name` の形のプレースホルダーは何にでも一致する
   allow:
@@ -236,7 +239,7 @@ viewports:
 ```
 
 - すべてのページを、有効なすべてのバリアント（ライト・ダーク・モバイル・RTL、または名前付きビューポート）で流します。ロケールごとに別の URL になるため、複数のタブで並列に流れます。`--all` は全ページを全バリアントで撮るようになりました。以前の動き（ダッシュボードとリソース一覧だけで dark / mobile / RTL）に戻すには `--key-screens-only` を付けます。
-- 指摘は `検査|ページ|言語|幅|種類` の鍵ごとに数えます。`baseline` ファイルの数を超えるとそのショットは FAIL、少ないときは注記だけです。baseline ファイルがなければ、すべての指摘が FAIL です。`--update-looks-baseline` は、流したバリアントの数だけを書き直し、ほかは残します。`reason` のない `allow` は無視されます。
+- 指摘は `検査|ページ|言語|幅|種類` の鍵ごとに数えます。`baseline` ファイルの数を超えるとそのショットは FAIL、少ないときは注記だけです。baseline ファイルがなければ、すべての指摘が FAIL です。通った実行は、見つかった数より多い baseline の項目を自動で下げます（流さなかったバリアントの鍵はそのまま）。`--keep-looks-baseline` で止められます。`--update-looks-baseline` は、流したバリアントの数だけを書き直し、ほかは残します。`reason` のない `allow` は無視されます。
 - レポートには、ショットごとの `looks` と、`summary.looks` の検査ごとの合計が入ります。window の `error` イベント（`ResizeObserver loop` を含む）と、処理されなかった Promise の reject も、コンソールエラーと同じ扱いで報告します。
 - ビューポートには `media:` を書けます（例：`prefers-reduced-motion: reduce`）。ページを読み込む前にエミュレートします。
 - `contrast` は、スコープがページにあるときだけ組み込みの axe-core（MPL-2.0。`THIRD_PARTY_NOTICES.md` 参照）を差し込み、比が 0 より大きく `min` より小さい `color-contrast` のノードを数えます。ロケールのバリアントと `media:` のあるバリアントは測りません。`recolor`（`{name, vars}` 1 つか、その配列）は `:root` の CSS カスタムプロパティを書き換え、transition の終わりを待って、`desktop` バリアントでパレットごとに 1 回ずつ追加で流します。記録は `desktop-<name>`（kind は `color-contrast@<name>`）です。いちばん薄くなる色が主色によって変わるときは複数のパレットを使います。薄い主色の地に主色の字のチップは Amber でいちばん薄く（2.74）、primary-600 の地に白い字は Yellow でいちばん薄くなります（2.94。Amber は 3.2）。Filament アダプターは、入れてある Filament の `Color::Amber` と `Color::Yellow` から `amber` と `yellow` を出します。統一の baseline の代わりに、`contrast.axe_baseline` に `{"<variant> <page>": {"color-contrast": n}}` 形式のファイルを指定できます。その場合、contrast の鍵は幅の代わりにバリアント名（`dark`、`desktop-amber`）を持ち、`--update-looks-baseline` は統一の baseline ファイルへ書きます。

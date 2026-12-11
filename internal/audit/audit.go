@@ -71,6 +71,7 @@ type Options struct {
 	LooksOverride       *bool           `json:"-"`               // --looks / --looks=false
 	UpdateLooksBaseline bool            `json:"-"`               // --update-looks-baseline
 	KeyScreensOnly      bool            `json:"key_screens_only,omitempty"` // --all: keep dark/mobile/RTL to key screens only
+	KeepLooksBaseline   bool            `json:"-"`               // --keep-looks-baseline: never lower the looks baseline after a passing run
 	RTLExplicit         bool            `json:"-"`               // the user chose rtl (flag or config), so the manifest's rtl_supported must not add it
 	looks               *looksPlan
 	warnSnapshots       *atomic.Int32 // WARN shots that saved a snapshot in this run
@@ -387,6 +388,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return kept
 	}
 	var discoveryVariants []ShotSpec
+	var manifestViewportsNote string
 	opts.looks = resolveLooks(opts, nil)
 	opts.warnSnapshots = &atomic.Int32{}
 	captureDiscovery := func(spec ShotSpec) (ShotResult, error) {
@@ -428,6 +430,12 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			mode = "manifest"
 			framework = m.Framework
 			opts.looks = resolveLooks(opts, m)
+			if views, note := manifestViewports(opts, m); note != "" {
+				manifestViewportsNote = note
+			} else if len(views) > 0 {
+				opts.Viewports = views
+				opts.Dark, opts.Mobile, opts.RTL = false, false, false
+			}
 			for _, sr := range m.SkippedRoutes {
 				skippedRoutes = append(skippedRoutes, manifest.Unsupported{Field: sr.Path, Reason: sr.Reason})
 			}
@@ -512,6 +520,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 
 	var looksNotes []string
+	if manifestViewportsNote != "" {
+		looksNotes = append(looksNotes, manifestViewportsNote)
+	}
 	if opts.looks != nil {
 		// Routes written path#action are modal shots: the dark variant and the modal locales only.
 		var modalBase []ShotSpec
@@ -2008,4 +2019,29 @@ func sanitizeName(route string) string {
 	}
 	repl := strings.NewReplacer("/", "-", "#", "-", "?", "-", "=", "-", "&", "-", ":", "-", ".", "-")
 	return strings.Trim(repl.Replace(s), "-")
+}
+
+// manifestViewports turns the manifest's looks.viewports into the run's viewports. It returns nil when loupe.yaml
+// already sets viewports, looks is off or the manifest lists none. An invalid list returns a note and no viewports.
+func manifestViewports(opts Options, m *manifest.Manifest) ([]Viewport, string) {
+	if opts.looks == nil || len(opts.Viewports) > 0 || len(opts.looks.cfg.Viewports) == 0 {
+		return nil, ""
+	}
+	var views []Viewport
+	hasRTL := false
+	for _, v := range opts.looks.cfg.Viewports {
+		views = append(views, Viewport{Name: v.Name, Width: v.Width, Height: v.Height, Dark: v.Dark, Mobile: v.Mobile, RTL: v.RTL, Touch: v.Touch, Media: v.Media})
+		hasRTL = hasRTL || v.RTL
+	}
+	if m != nil && m.RTLSupported && !opts.RTLExplicit && !hasRTL {
+		views = append(views, Viewport{Name: "rtl", Width: 1440, Height: 900, RTL: true})
+	}
+	err := ValidateViewports(views)
+	if err == nil {
+		err = ValidateLooks(&opts.looks.cfg, views)
+	}
+	if err != nil {
+		return nil, fmt.Sprintf("looks: viewports from the manifest are ignored: %v", err)
+	}
+	return views, ""
 }

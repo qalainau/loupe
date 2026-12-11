@@ -177,6 +177,9 @@ looks:
   desktop_locales: [de, fr]    # also run at the viewport named "desktop"
   dark_class: dark             # optional: class <html> must carry in dark variants
   baseline: looks-known.json
+  viewports:                   # same shape as the top-level `viewports:`; used only when loupe.yaml sets none (the Filament adapter emits them)
+    - {name: desktop, width: 1440, height: 900}
+    - {name: narrow, width: 390, height: 844, mobile: true}
   vendor_texts:                # the framework's own translations; cjk-space ignores a block with exactly this text
     ja: [':label 作成']        # `:name` placeholders match any text
   allow:
@@ -203,7 +206,7 @@ viewports:
 ```
 
 - Every page runs in every enabled variant (light, dark, mobile, RTL or your named viewports). Each locale runs as its own URL, so locales run in parallel tabs. `--all` now shoots every page in every enabled variant; `--key-screens-only` restores the old rule (dark/mobile/RTL only on the dashboard and resource indexes).
-- Findings are counted per `check|page|lang|width|kind` key. A count above the `baseline` file fails the shot; a lower count only adds a note. Without a baseline file every finding fails. `--update-looks-baseline` rewrites the counts of the variants that ran and keeps the rest. An `allow` entry without a `reason` is ignored.
+- Findings are counted per `check|page|lang|width|kind` key. A count above the `baseline` file fails the shot; a lower count only adds a note. Without a baseline file every finding fails. A passing run lowers the entries that are above what it found (keys of variants that did not run are kept); `--keep-looks-baseline` turns that off. `--update-looks-baseline` rewrites the counts of the variants that ran and keeps the rest. An `allow` entry without a `reason` is ignored.
 - The report adds `looks` findings to each shot and per-check totals to `summary.looks`. Window `error` events (including `ResizeObserver loop`) and unhandled promise rejections are reported with the console errors.
 - A viewport can set `media:` features (for example `prefers-reduced-motion: reduce`); they are emulated before the page loads.
 - `vendor_texts` (`{locale: [strings]}`, joined with the manifest's lists) names text that the framework itself translated and the app cannot change, such as Filament's "Create :label" in Japanese (`:label 作成`, shown as "会議室 作成"). The `cjk-space` check skips a block when its whole text, with tags removed and whitespace collapsed, equals one of the strings of the shot's locale; `:name` placeholders match any text. The Filament adapter fills it from the installed `vendor/filament/*/resources/lang/{ja,zh_CN,zh_TW}` files and from FilePond's labels in `file-upload.js`, keeping only strings where a CJK character touches a space. Without the adapter, print the list with `php adapters/filament/bin/vendor-texts.php --vendor ./vendor --locales ja,zh_CN,zh_TW` and paste it under `looks:`.

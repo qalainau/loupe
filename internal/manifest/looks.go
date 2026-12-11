@@ -33,6 +33,21 @@ type Looks struct {
 	Contrast *LooksContrast `json:"contrast,omitempty" yaml:"contrast,omitempty"`
 	Modals   *LooksModals   `json:"modals,omitempty" yaml:"modals,omitempty"`
 	SPA      *LooksSPA      `json:"spa,omitempty" yaml:"spa,omitempty"`
+
+	// Viewports are the viewports looks runs at when loupe.yaml sets no `viewports:` (same shape as the top-level list).
+	Viewports []LooksViewport `json:"viewports,omitempty" yaml:"viewports,omitempty"`
+}
+
+// LooksViewport mirrors audit.Viewport (the manifest package cannot import audit).
+type LooksViewport struct {
+	Name   string            `json:"name" yaml:"name"`
+	Width  int               `json:"width" yaml:"width"`
+	Height int               `json:"height" yaml:"height"`
+	Dark   bool              `json:"dark,omitempty" yaml:"dark,omitempty"`
+	Mobile bool              `json:"mobile,omitempty" yaml:"mobile,omitempty"`
+	RTL    bool              `json:"rtl,omitempty" yaml:"rtl,omitempty"`
+	Touch  *bool             `json:"touch,omitempty" yaml:"touch,omitempty"`
+	Media  map[string]string `json:"media,omitempty" yaml:"media,omitempty"`
 }
 
 // LooksContrast configures the `contrast` check (axe-core color-contrast inside the scope).
@@ -174,6 +189,9 @@ func MergeLooks(defaults, override *Looks) *Looks {
 		}
 		if l.Baseline != "" {
 			out.Baseline = l.Baseline
+		}
+		if l.Viewports != nil {
+			out.Viewports = l.Viewports
 		}
 		out.Allow = append(out.Allow, l.Allow...)
 		for locale, texts := range l.VendorTexts {

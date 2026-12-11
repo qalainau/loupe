@@ -71,6 +71,7 @@ type looksPlan struct {
 	locales      []string
 	baselinePath string
 	update       bool
+	keep         bool                      // --keep-looks-baseline: never lower the baseline after a passing run
 	axe          map[string]map[string]int // optional contrast.axe_baseline file: "<variant> <page>" -> check id -> count
 }
 
@@ -109,7 +110,7 @@ func resolveLooks(opts Options, m *manifest.Manifest) *looksPlan {
 	if merged == nil {
 		merged = &manifest.Looks{}
 	}
-	p := &looksPlan{cfg: *merged, scope: merged.Scope, keyPatterns: merged.KeyPatterns, defaultLang: "en", baselinePath: merged.Baseline, update: opts.UpdateLooksBaseline, checks: map[string]bool{}}
+	p := &looksPlan{cfg: *merged, scope: merged.Scope, keyPatterns: merged.KeyPatterns, defaultLang: "en", baselinePath: merged.Baseline, update: opts.UpdateLooksBaseline, keep: opts.KeepLooksBaseline, checks: map[string]bool{}}
 	if p.scope == "" {
 		p.scope = "body"
 	}
@@ -537,7 +538,26 @@ func finalizeLooks(p *looksPlan, shots []ShotResult) (map[string]LooksTotal, []s
 	} else {
 		var lower int
 		over, lower = looksVerdict(counts, baseline, ran)
-		if lower > 0 {
+		switch {
+		case lower > 0 && len(over) == 0 && p.baselinePath != "" && !p.keep:
+			lowered := map[string]int{}
+			for key, n := range unified {
+				lowered[key] = n
+			}
+			for key, base := range baseline {
+				if ran[keyVariant(key)] && counts[key] < base {
+					if counts[key] == 0 {
+						delete(lowered, key)
+					} else {
+						lowered[key] = counts[key]
+					}
+				}
+			}
+			if err := writeLooksBaseline(p.baselinePath, lowered); err != nil {
+				return nil, nil, err
+			}
+			notes = append(notes, fmt.Sprintf("looks: lowered %d baseline entries in %s to what this run found", lower, p.baselinePath))
+		case lower > 0:
 			notes = append(notes, fmt.Sprintf("looks: %d baseline entries are higher than what was found (run --update-looks-baseline to lower them)", lower))
 		}
 	}

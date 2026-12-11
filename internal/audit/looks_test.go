@@ -591,3 +591,122 @@ func TestSPAScopeLostIgnoresSmallDrift(t *testing.T) {
 		}
 	}
 }
+
+func writeTestBaseline(t *testing.T, path string, m map[string]int) {
+	t.Helper()
+	if err := writeLooksBaseline(path, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readTestBaseline(t *testing.T, path string) map[string]int {
+	t.Helper()
+	got, err := loadLooksBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestFinalizeLooksLowersBaselineOnPassingRun(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known.json")
+	writeTestBaseline(t, path, map[string]int{
+		"clipped|/a|en|390|div.x": 3,
+		"clipped|/a|en|390|div.y": 1, // gone this run
+		"clipped|/b|en|1440|p":    2, // variant did not run
+	})
+	plan := &looksPlan{defaultLang: "en", baselinePath: path, checks: map[string]bool{}}
+	shots := []ShotResult{looksShot("http://x.test/a", 390, "div.x")}
+	_, notes, err := finalizeLooks(plan, shots)
+	if err != nil || shots[0].Status != "PASS" {
+		t.Fatalf("%v %s", err, shots[0].Status)
+	}
+	got := readTestBaseline(t, path)
+	if len(got) != 2 || got["clipped|/a|en|390|div.x"] != 1 || got["clipped|/b|en|1440|p"] != 2 {
+		t.Fatalf("lowered baseline: %v", got)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "lowered 2 baseline entries") {
+		t.Fatalf("notes: %v", notes)
+	}
+}
+
+func TestFinalizeLooksDoesNotLowerWhenAKeyIsOver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known.json")
+	start := map[string]int{"clipped|/a|en|390|div.x": 3, "clipped|/a|en|390|div.y": 1}
+	writeTestBaseline(t, path, start)
+	plan := &looksPlan{defaultLang: "en", baselinePath: path, checks: map[string]bool{}}
+	shots := []ShotResult{looksShot("http://x.test/a", 390, "div.x", "div.z")}
+	_, notes, err := finalizeLooks(plan, shots)
+	if err != nil || shots[0].Status != "FAIL" {
+		t.Fatalf("%v %s", err, shots[0].Status)
+	}
+	got := readTestBaseline(t, path)
+	if len(got) != 2 || got["clipped|/a|en|390|div.x"] != 3 || got["clipped|/a|en|390|div.y"] != 1 {
+		t.Fatalf("a failing run must not write: %v", got)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "higher than what was found") {
+		t.Fatalf("notes: %v", notes)
+	}
+}
+
+func TestFinalizeLooksKeepBaselineDoesNotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known.json")
+	writeTestBaseline(t, path, map[string]int{"clipped|/a|en|390|div.x": 3})
+	plan := &looksPlan{defaultLang: "en", baselinePath: path, keep: true, checks: map[string]bool{}}
+	shots := []ShotResult{looksShot("http://x.test/a", 390, "div.x")}
+	_, notes, err := finalizeLooks(plan, shots)
+	if err != nil || shots[0].Status != "PASS" {
+		t.Fatalf("%v %s", err, shots[0].Status)
+	}
+	if got := readTestBaseline(t, path); got["clipped|/a|en|390|div.x"] != 3 {
+		t.Fatalf("--keep-looks-baseline must not write: %v", got)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "higher than what was found") {
+		t.Fatalf("notes: %v", notes)
+	}
+}
+
+func TestManifestViewports(t *testing.T) {
+	m := &manifest.Manifest{RTLSupported: true}
+	looks := &manifest.Looks{Viewports: []manifest.LooksViewport{
+		{Name: "desktop", Width: 1440, Height: 900},
+		{Name: "mobile", Width: 390, Height: 844, Mobile: true},
+	}}
+	opts := Options{Looks: looks}
+	opts.looks = resolveLooks(opts, m)
+	views, note := manifestViewports(opts, m)
+	if note != "" || len(views) != 3 || views[1].Name != "mobile" || !views[1].Mobile || views[2].Name != "rtl" || !views[2].RTL {
+		t.Fatalf("%v %q", views, note)
+	}
+	specs := buildSpecsFromManifest("http://x.test", &manifest.Manifest{Routes: []manifest.Route{{Name: "home", Path: "/"}}}, Options{Viewports: views})
+	var widths []int
+	for _, s := range specs {
+		for _, v := range viewportSpecs(s, views) {
+			widths = append(widths, v.Width)
+		}
+	}
+	if len(specs) == 0 || len(widths) != 3*len(specs) || widths[0] != 1440 || widths[1] != 390 || widths[2] != 1440 {
+		t.Fatalf("specs at the manifest viewports: %v", widths)
+	}
+
+	// An explicit rtl choice, or an rtl viewport of its own, adds nothing.
+	explicit := opts
+	explicit.RTLExplicit = true
+	if views, _ := manifestViewports(explicit, m); len(views) != 2 {
+		t.Fatalf("explicit rtl: %v", views)
+	}
+
+	// Config viewports win.
+	cfg := opts
+	cfg.Viewports = []Viewport{{Name: "wide", Width: 1920, Height: 1080}}
+	if views, note := manifestViewports(cfg, m); views != nil || note != "" {
+		t.Fatalf("config wins: %v %q", views, note)
+	}
+
+	// An invalid list is dropped with a note.
+	bad := Options{Looks: &manifest.Looks{Viewports: []manifest.LooksViewport{{Name: "x y", Width: 1, Height: 1}}}}
+	bad.looks = resolveLooks(bad, m)
+	if views, note := manifestViewports(bad, m); views != nil || !strings.Contains(note, "ignored") {
+		t.Fatalf("%v %q", views, note)
+	}
+}

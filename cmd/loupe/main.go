@@ -201,6 +201,7 @@ func runCheck(args []string) error {
 	fs.BoolVar(&opts.All, "all", false, "Capture all routes from manifest or sidebar, in every enabled variant")
 	fs.BoolVar(&opts.KeyScreensOnly, "key-screens-only", false, "With --all, keep dark/mobile/RTL variants to key screens (dashboard, resource index) only")
 	fs.BoolVar(&looks, "looks", false, "Run the looks checks (clipped, offscreen, locales, ...); --looks=false turns them off even when looks: is configured")
+	fs.BoolVar(&opts.KeepLooksBaseline, "keep-looks-baseline", false, "Never lower the looks baseline file after a passing run")
 	fs.BoolVar(&opts.UpdateLooksBaseline, "update-looks-baseline", false, "Rewrite the looks baseline with the counts of the variants that ran (implies looks)")
 	fs.BoolVar(&opts.Affected, "affected", false, "Capture changed, untested, or previously failed manifest routes")
 	fs.BoolVar(&opts.AutoInputs, "auto-inputs", true, "Test discovered editable fields in an isolated offline replay")
